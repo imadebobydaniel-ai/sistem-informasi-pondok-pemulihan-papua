@@ -1812,7 +1812,14 @@ return {
                 } catch (accountError) {
                     if (accountError.code !== "auth/email-already-in-use") throw accountError;
                     // Resume the same owned account after an interrupted attempt.
-                    userCredential = await auth.signInWithEmailAndPassword(rawEmail, rawPass);
+                    try {
+                        userCredential = await auth.signInWithEmailAndPassword(rawEmail, rawPass);
+                    } catch (resumeError) {
+                        if (["auth/invalid-credential", "auth/wrong-password"].includes(resumeError.code)) {
+                            throw accountError;
+                        }
+                        throw resumeError;
+                    }
                 }
                 user = userCredential.user;
             }
@@ -1945,9 +1952,20 @@ document.getElementById("status_pernikahan").value,
                     return;
                 }
             }
-            alert(e.code === "permission-denied"
-                ? "Pendaftaran ditolak. Email atau WhatsApp mungkin sudah terdaftar, atau persiapan pendaftaran belum sesuai. Hubungi pengurus."
-                : e.message);
+            const duplicateIdentity = e.code === "auth/email-already-in-use" ||
+                (!e.code && e.message === "Profil atau identitas sudah terdaftar.");
+            if (duplicateIdentity) {
+                await Swal.fire({
+                    icon: "warning",
+                    title: "Data Sudah Terdaftar",
+                    text: "Email dan/atau nomor WhatsApp sudah pernah digunakan. Silakan hubungi Administrator SIPAPUA untuk bantuan registrasi.",
+                    confirmButtonText: "Mengerti"
+                });
+            } else {
+                alert(e.code === "permission-denied"
+                    ? "Pendaftaran ditolak. Hubungi Administrator SIPAPUA untuk bantuan registrasi."
+                    : e.message);
+            }
         } finally {
             registrationBusy = false;
             btnSubmit.disabled = profileSaved;
