@@ -173,9 +173,12 @@
             }
         );
     });
-    const userEmail = localStorage.getItem("userEmail");
+    let readingSending = false;
 
     const daftarKitab = ["Kejadian", "Keluaran", "Imamat", "Bilangan", "Ulangan", "Yosua", "Hakim-hakim", "Rut", "1 Samuel", "2 Samuel", "1 Raja-raja", "2 Raja-raja", "1 Tawarikh", "2 Tawarikh", "Ezra", "Nehemia", "Ester", "Ayub", "Mazmur", "Amsal", "Pengkhotbah", "Kidung Agung", "Yesaya", "Yeremia", "Ratapan", "Yehezkiel", "Daniel", "Hosea", "Yoel", "Amos", "Obaja", "Yunus", "Mikha", "Nahum", "Habakuk", "Zefanya", "Hagai", "Zakharia", "Maleakhi", "Matius", "Markus", "Lukas", "Yohanes", "Kisah Para Rasul", "Roma", "1 Korintus", "2 Korintus", "Galatia", "Efesus", "Filipi", "Kolose", "1 Tesalonika", "2 Tesalonika", "1 Timotius", "2 Timotius", "Titus", "Filemon", "Ibrani", "Yakobus", "1 Petrus", "2 Petrus", "1 Yohanes", "2 Yohanes", "3 Yohanes", "Yudas", "Wahyu"];
+
+    const chapterCounts = [50,40,27,36,34,24,21,4,31,24,22,25,29,36,10,13,10,42,150,31,12,8,66,52,5,48,12,14,3,9,1,4,7,3,3,3,2,14,4,28,16,24,21,28,16,16,13,6,6,4,4,5,3,6,4,3,1,13,5,5,3,5,1,1,1,22];
+    const chaptersByBook = Object.fromEntries(daftarKitab.map((book, index) => [book, chapterCounts[index]]));
 
     function init() {
         const kSelect = document.getElementById('kitab-utama');
@@ -223,7 +226,7 @@
 
     function validasiTombol() {
         const btn = document.getElementById('btnKirim');
-        const ready = document.getElementById('check1').checked && document.getElementById('check2').checked;
+        const ready = !readingSending && document.getElementById('check1').checked && document.getElementById('check2').checked;
         btn.disabled = !ready || !isWitReportingOpen;
         btn.className = ready && isWitReportingOpen ? "btn-kirim btn-enabled" : "btn-kirim btn-disabled";
     }
@@ -302,103 +305,98 @@
         return state;
     }
 
-    async function prosesLaporan() {
-        const btn = document.getElementById('btnKirim');
-        const initialReportingState = getAllowedWitReportingState();
-        if (!initialReportingState) {
-            validasiTombol();
-            return;
-        }
-        btn.innerHTML = "<i class='fa-solid fa-spinner fa-spin'></i> Menyimpan...";
-        btn.disabled = true;
-
-        const sekarang = new Date();
-        const tglString = initialReportingState.date;
-
+    async function reportDeadline(operation) {
+        let timer;
         try {
-            const authUser = await authUserPromise;
-            if (!getAllowedWitReportingState(tglString)) {
-                btn.innerHTML = "KIRIM LAPORAN SEKARANG";
-                validasiTombol();
+            return await Promise.race([
+                operation,
+                new Promise((_, reject) => {
+                    timer = setTimeout(() => reject(new Error("Penyimpanan belum dapat dikonfirmasi. Coba lagi setelah tersambung.")), 15000);
+                })
+            ]);
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    function readingRange(bookId, fromId, toId) {
+        const value = id => document.getElementById(id).value;
+        const book = value(bookId);
+        const from = Number(value(fromId));
+        const to = Number(value(toId));
+        const limit = chaptersByBook[book];
+        if (!limit || !Number.isInteger(from) || !Number.isInteger(to) || from < 1 || to < from || to > limit) {
+            throw new Error("Rentang pasal tidak sesuai dengan kitab yang dipilih.");
+        }
+        return {book, from, to, text: `${book} ${from}-${to}`};
+    }
+
+    function readingDraft(date) {
+        if (!document.getElementById("check1").checked || !document.getElementById("check2").checked) {
+            throw new Error("Centang bacaan utama dan Amsal yang sudah selesai.");
+        }
+        const main = readingRange("kitab-utama", "pasal-dari", "pasal-sampai");
+        const wisdom = Number(document.getElementById("pasal-amsal").value);
+        if (!Number.isInteger(wisdom) || wisdom < 1 || wisdom > 31) throw new Error("Pasal Amsal tidak valid.");
+        const draft = {
+            kitab: main.book, pasal_dari: main.from, pasal_sampai: main.to,
+            pasal_utama_full: main.text, pasal_hikmat: `Amsal ${wisdom}`, pasal_hikmat_nomor: wisdom,
+            tanggal: date, tanggal_str: date
+        };
+        if (document.getElementById("card-extension").style.display === "block") {
+            const extra = readingRange("kitab-ext", "pasal-dari-ext", "pasal-sampai-ext");
+            Object.assign(draft, {pasal_extension: extra.text, kitab_extension: extra.book,
+                pasal_dari_ext: extra.from, pasal_sampai_ext: extra.to});
+        }
+        return draft;
+    }
+
+    async function prosesLaporan() {
+        if (readingSending) return;
+        const windowState = getAllowedWitReportingState();
+        if (!windowState) return;
+        const btn = document.getElementById("btnKirim");
+        readingSending = true;
+        validasiTombol();
+        btn.innerHTML = "<i class='fa-solid fa-spinner fa-spin'></i> Menyimpan...";
+        try {
+            const draft = readingDraft(windowState.date);
+            const user = auth.currentUser || await reportDeadline(authUserPromise);
+            if (!user?.email || user.isAnonymous || auth.currentUser?.uid !== user.uid) throw new Error("Silakan masuk kembali.");
+            const profile = await reportDeadline(window.SIPAPUA_MEMBER_SESSION.create(firebase).ownProfile());
+            const data = profile.data();
+            if (data.status_akun !== "Aktif" || (data.uid && data.uid !== user.uid)) {
+                throw new Error("Gunakan sesi akun jemaat aktif yang sesuai.");
+            }
+
+            const collection = db.collection("laporan_bacaan");
+            const existing = await reportDeadline(collection.where("uid", "==", user.uid)
+                .where("tanggal_str", "==", draft.tanggal_str).limit(1).get({source: "server"}));
+            if (!existing.empty) {
+                showBlock("BERHASIL", "Laporan hari ini sudah tersimpan.", "fa-circle-check", "#2ecc71");
                 return;
             }
-            if (!authUser || !authUser.uid) {
-                showBlock(
-                    "GAGAL",
-                    "Sesi akun tidak ditemukan. Silakan login kembali.",
-                    "fa-circle-xmark",
-                    "#e74c3c"
-                );
-                btn.innerHTML = "KIRIM LAPORAN SEKARANG";
-                btn.disabled = false;
-                return;
+            if (!getAllowedWitReportingState(draft.tanggal)) return;
+            if (auth.currentUser?.uid !== user.uid) throw new Error("Sesi berubah. Silakan masuk kembali.");
+
+            const report = collection.doc(`${user.uid}-bacaan-${draft.tanggal}`);
+            try {
+                await reportDeadline(report.set({...draft, uid: user.uid, profile_id: profile.id,
+                    nama: data.nama || data.nama_lengkap || "Jemaat", email: user.email,
+                    jc: String(data.komsel || data.jc || "Umum").trim(),
+                    timestamp: firebase.firestore.FieldValue.serverTimestamp(), created_at: Date.now()}));
+                showBlock("BERHASIL", "Laporan Anda telah tersimpan rapi.", "fa-circle-check", "#2ecc71");
+            } catch (error) {
+                const saved = await reportDeadline(report.get({source: "server"})).catch(() => null);
+                if (!saved?.exists || saved.data().uid !== user.uid || auth.currentUser?.uid !== user.uid) throw error;
+                showBlock("BERHASIL", "Laporan hari ini sudah tersimpan.", "fa-circle-check", "#2ecc71");
             }
-
-            // 1. CEK DOUBLE INPUT (Berdasarkan UID dan Tanggal hari ini)
-            const cekDouble = await db.collection("laporan_bacaan")
-                .where("uid", "==", authUser.uid)
-                .where("tanggal_str", "==", tglString)
-                .get();
-
-            if (!cekDouble.empty) {
-                showBlock("GAGAL", "Laporan sudah dikirim hari ini.", "fa-circle-xmark", "#e74c3c");
-                return;
-            }
-
-            // 2. AMBIL DATA USER
-            const snapUser = await window.SIPAPUA_MEMBER_SESSION.query(firebase).where("email", "==", userEmail).get();
-            if (snapUser.empty) {
-                alert("Data profil tidak ditemukan!");
-                location.reload();
-                return;
-            }
-            const u = snapUser.docs[0].data();
-
-            if (!getAllowedWitReportingState(tglString)) {
-                btn.innerHTML = "KIRIM LAPORAN SEKARANG";
-                validasiTombol();
-                return;
-            }
-
-            // 3. SUSUN PAYLOAD DENGAN TIMESTAMP AKURAT
-            const payload = {
-                uid: authUser.uid,
-                nama: u.nama || "Tanpa Nama", 
-                email: userEmail, 
-                jc: String(u.komsel || u.jc || "Umum").trim(),
-                kitab: document.getElementById('kitab-utama').value,
-                pasal_dari: parseInt(document.getElementById('pasal-dari').value),
-                pasal_sampai: parseInt(document.getElementById('pasal-sampai').value),
-                pasal_utama_full: `${document.getElementById('kitab-utama').value} ${document.getElementById('pasal-dari').value}-${document.getElementById('pasal-sampai').value}`,
-                pasal_hikmat: `Amsal ${document.getElementById('pasal-amsal').value}`,
-                
-                // `tanggal` is the official calendar date; keep `tanggal_str`
-                // as a legacy alias for existing duplicate checks/readers.
-                tanggal: tglString,
-                tanggal_str: tglString,
-                timestamp: firebase.firestore.FieldValue.serverTimestamp(), // Waktu Server (Detik)
-                created_at: sekarang.getTime() // Waktu Client (Milidetik) sebagai cadangan
-            };
-
-            if(document.getElementById('card-extension').style.display === "block") {
-                payload.pasal_extension = `${document.getElementById('kitab-ext').value} ${document.getElementById('pasal-dari-ext').value}-${document.getElementById('pasal-sampai-ext').value}`;
-            }
-
-            // 4. KIRIM KE FIRESTORE
-            if (!getAllowedWitReportingState(tglString)) {
-                btn.innerHTML = "KIRIM LAPORAN SEKARANG";
-                validasiTombol();
-                return;
-            }
-            await db.collection("laporan_bacaan").add(payload);
-            showBlock("BERHASIL", "Laporan Anda telah tersimpan rapi.", "fa-circle-check", "#2ecc71");
-
-        } catch (e) {
-            SIPAPUA.notify.error({
-                message: SIPAPUA.error.normalize(e).message
-            });
+        } catch (error) {
+            SIPAPUA.notify.error({message: SIPAPUA.error.normalize(error).message});
+        } finally {
+            readingSending = false;
             btn.innerHTML = "KIRIM LAPORAN SEKARANG";
-            btn.disabled = false;
+            validasiTombol();
         }
     }
 
@@ -410,13 +408,16 @@
         document.getElementById('block-screen').style.display = 'flex';
     }
 
-    window.onload = function() {
-        if(!userEmail) {
+    window.onload = async function() {
+        const user = auth.currentUser || await authUserPromise;
+        if (!user || user.isAnonymous) {
             window.location.href = "index.html";
             return;
         }
         init();
-        document.getElementById('current-date').innerText = new Date().toLocaleDateString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+        document.getElementById('current-date').innerText = new Date().toLocaleDateString('id-ID', {
+            timeZone: 'Asia/Jayapura', weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'
+        });
         refreshReportingWindowUi();
     };
 </script>
