@@ -781,14 +781,136 @@ service cloud.firestore {
       allow delete: if isAdminWriter();
     }
 
+    function reportTwoDigits(n) { return n < 10 ? '0' + string(n) : string(n); }
+
+    function reportTimeMatches(p) {
+      let wit = request.time + duration.value(9, 'h');
+      let day = string(wit.year()) + '-' + reportTwoDigits(wit.month()) + '-' + reportTwoDigits(wit.day());
+      return (wit.hours() > 0 || wit.minutes() >= 1) && wit.hours() < 22
+        && p.tanggal == day && p.timestamp == request.time;
+    }
+
+    function reportProfileMatches(p) {
+      let profile = get(/databases/$(database)/documents/users/$(p.profile_id)).data;
+      let uid = profile.get('uid', '');
+      let name = profile.get('nama', '');
+      let legacyName = profile.get('nama_lengkap', '');
+      return profile.status_akun == 'Aktif'
+        && (uid == request.auth.uid || (uid == '' && p.profile_id == request.auth.uid))
+        && p.nama == (name is string && name != '' ? name
+          : legacyName is string && legacyName != '' ? legacyName : 'Jemaat');
+    }
+
+    function validReportOwner(p) {
+      return signedInMemberSession() && p.uid == request.auth.uid
+        && p.profile_id is string && p.profile_id.matches('^[^/]{1,128}$')
+        && p.nama is string && p.nama.size() > 0 && p.nama.size() <= 200
+        && reportProfileMatches(p) && reportTimeMatches(p);
+    }
+
+    function reportText(value, limit) { return value is string && value.size() <= limit; }
+
+    function dailyReportId(p, suffix) { return p.uid + '-' + suffix + '-' + p.tanggal; }
+
+    function attendanceCollection(kind) {
+      return kind in ['Absen Komsel Reguler', 'Absen Komsel Gabungan'] ? 'laporan_komsel_umum'
+        : kind == 'Doa Puasa Jemaat' ? 'laporan_doa' : 'kehadiran_jemaat';
+    }
+
+    function validAttendanceKind(p, id) {
+      let daily = {'Absen Ibadah Raya':'ibadah','Absen Komsel Reguler':'komsel','Doa Puasa Jemaat':'doa'};
+      return p.kegiatan in ['Absen Ibadah Raya','Absen Komsel Reguler','Absen Komsel Gabungan','Absen Doa',
+          'Doa Puasa Jemaat','Absen KD','Absen Pertemuan Pemimpin','Absen Latihan PW','Absen Pelayanan PW',
+          'Pelayanan Non PW','Absen Extention']
+        && (!(p.kegiatan in daily) || id == dailyReportId(p, daily[p.kegiatan]))
+        && (!(p.kegiatan in ['Absen Ibadah Raya','Doa Puasa Jemaat'])
+          || (reportText(p.wilayah_ibadah, 100) && p.wilayah_ibadah.size() > 0))
+        && (p.kegiatan != 'Doa Puasa Jemaat' || (p.status_doa == p.status && reportText(p.pokok_doa, 2000)))
+        && (p.kegiatan != 'Absen Komsel Gabungan'
+          || (reportText(p.gabungan_nama_komsel, 200) && p.gabungan_nama_komsel.size() > 0
+            && reportText(p.gabungan_lokasi, 300) && p.gabungan_lokasi.size() > 0
+            && p.gabungan_tanggal_pelaksanaan is string && p.gabungan_tanggal_pelaksanaan.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+        && (p.kegiatan != 'Absen Extention'
+          || (reportText(p.extension_nama_kegiatan, 200) && p.extension_nama_kegiatan.size() > 0
+            && reportText(p.extension_lokasi, 300)
+            && p.extension_tanggal is string && p.extension_tanggal.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+        && (p.kegiatan != 'Absen Pelayanan PW' || (reportText(p.pelayanan_pw, 150) && p.pelayanan_pw.size() > 0))
+        && (p.kegiatan != 'Pelayanan Non PW' || (reportText(p.pelayanan_nonpw, 150) && p.pelayanan_nonpw.size() > 0));
+    }
+
+    function validAttendance(p, id) {
+      return p.keys().hasOnly(['uid','profile_id','nama','kegiatan','status','tanggal','timestamp','lokasi_koordinat',
+          'alamat_fisik','keterangan','wilayah_ibadah','status_doa','pokok_doa','pelayanan_pw','pelayanan_nonpw',
+          'extension_nama_kegiatan','extension_lokasi','extension_tanggal','gabungan_lokasi',
+          'gabungan_nama_komsel','gabungan_tanggal_pelaksanaan'])
+        && validReportOwner(p) && p.status in ['HADIR','TIDAK HADIR']
+        && reportText(p.keterangan, 2000) && reportText(p.alamat_fisik, 1000)
+        && reportText(p.lokasi_koordinat, 80) && p.lokasi_koordinat.size() > 0
+        && validAttendanceKind(p, id);
+    }
+
+    function pairedAttendanceCreate(collection, id) {
+      let p = request.resource.data;
+      let summary = /databases/$(database)/documents/statistik_jemaat_pusat/$(id);
+      return validAttendance(p, id) && collection == attendanceCollection(p.kegiatan)
+        && !exists(summary) && getAfter(summary).data.type == 'Umum_Entry'
+        && getAfter(summary).data.diff(p).affectedKeys().hasOnly(['type']);
+    }
+
+    function pairedSummaryCreate(id) {
+      let p = request.resource.data;
+      let collection = attendanceCollection(p.kegiatan);
+      let report = /databases/$(database)/documents/$(collection)/$(id);
+      return signedInMemberSession() && p.uid == request.auth.uid && p.type == 'Umum_Entry'
+        && !exists(report) && getAfter(report).data.diff(p).affectedKeys().hasOnly(['type']);
+    }
+
+    function validChapterRange(book, first, last) {
+      let chapters = {
+        "Kejadian":50,"Keluaran":40,"Imamat":27,"Bilangan":36,"Ulangan":34,"Yosua":24,
+        "Hakim-hakim":21,"Rut":4,"1 Samuel":31,"2 Samuel":24,"1 Raja-raja":22,"2 Raja-raja":25,
+        "1 Tawarikh":29,"2 Tawarikh":36,"Ezra":10,"Nehemia":13,"Ester":10,"Ayub":42,
+        "Mazmur":150,"Amsal":31,"Pengkhotbah":12,"Kidung Agung":8,"Yesaya":66,"Yeremia":52,
+        "Ratapan":5,"Yehezkiel":48,"Daniel":12,"Hosea":14,"Yoel":3,"Amos":9,
+        "Obaja":1,"Yunus":4,"Mikha":7,"Nahum":3,"Habakuk":3,"Zefanya":3,
+        "Hagai":2,"Zakharia":14,"Maleakhi":4,"Matius":28,"Markus":16,"Lukas":24,
+        "Yohanes":21,"Kisah Para Rasul":28,"Roma":16,"1 Korintus":16,"2 Korintus":13,"Galatia":6,
+        "Efesus":6,"Filipi":4,"Kolose":4,"1 Tesalonika":5,"2 Tesalonika":3,"1 Timotius":6,
+        "2 Timotius":4,"Titus":3,"Filemon":1,"Ibrani":13,"Yakobus":5,"1 Petrus":5,
+        "2 Petrus":3,"1 Yohanes":5,"2 Yohanes":1,"3 Yohanes":1,"Yudas":1,"Wahyu":22
+      };
+      return book is string && book in chapters && first is int && last is int
+        && first >= 1 && first <= last && last <= chapters[book];
+    }
+
+    function validReadingCreate(id) {
+      let p = request.resource.data;
+      return p.keys().hasOnly(['uid','profile_id','nama','email','jc','kitab','pasal_dari','pasal_sampai','pasal_utama_full',
+          'pasal_hikmat','pasal_hikmat_nomor','tanggal','tanggal_str','timestamp','created_at',
+          'kitab_extension','pasal_dari_ext','pasal_sampai_ext','pasal_extension'])
+        && validReportOwner(p) && id == dailyReportId(p, 'bacaan')
+        && p.tanggal_str == p.tanggal && p.email == request.auth.token.email && reportText(p.jc, 150)
+        && p.created_at is int && p.created_at >= 0
+        && validChapterRange(p.kitab, p.pasal_dari, p.pasal_sampai)
+        && p.pasal_utama_full == p.kitab + ' ' + string(p.pasal_dari) + '-' + string(p.pasal_sampai)
+        && p.pasal_hikmat_nomor is int && p.pasal_hikmat_nomor >= 1 && p.pasal_hikmat_nomor <= 31
+        && p.pasal_hikmat == 'Amsal ' + string(p.pasal_hikmat_nomor)
+        && (!p.keys().hasAny(['kitab_extension','pasal_dari_ext','pasal_sampai_ext','pasal_extension'])
+          || (validChapterRange(p.kitab_extension, p.pasal_dari_ext, p.pasal_sampai_ext)
+            && p.pasal_extension == p.kitab_extension + ' ' + string(p.pasal_dari_ext) + '-' + string(p.pasal_sampai_ext)));
+    }
+
+    match /{reportCollection}/{id} {
+      allow create: if (reportCollection in ['kehadiran_jemaat','laporan_komsel_umum','laporan_doa']
+          && pairedAttendanceCreate(reportCollection, id))
+        || (reportCollection == 'statistik_jemaat_pusat' && pairedSummaryCreate(id))
+        || (reportCollection == 'laporan_bacaan' && validReadingCreate(id));
+    }
+
     match /laporan_doa/{document=**} {
       allow read: if
         isActiveAdmin()
         || (signedIn() && resource.data.uid == request.auth.uid);
-
-      allow create: if
-        signedIn()
-        && request.resource.data.uid == request.auth.uid;
 
       allow update, delete: if isAdminWriter();
     }
@@ -798,10 +920,6 @@ service cloud.firestore {
         isActiveAdmin()
         || (signedIn() && resource.data.uid == request.auth.uid);
 
-      allow create: if
-        signedIn()
-        && request.resource.data.uid == request.auth.uid;
-
       allow update, delete: if isAdminWriter();
     }
 
@@ -809,10 +927,6 @@ service cloud.firestore {
       allow read: if
         isActiveAdmin()
         || (signedIn() && resource.data.uid == request.auth.uid);
-
-      allow create: if
-        signedIn()
-        && request.resource.data.uid == request.auth.uid;
 
       allow update, delete: if isAdminWriter();
     }
@@ -822,20 +936,12 @@ service cloud.firestore {
         isActiveAdmin()
         || (signedIn() && resource.data.uid == request.auth.uid);
 
-      allow create: if
-        signedIn()
-        && request.resource.data.uid == request.auth.uid;
-
       allow update, delete: if isAdminWriter();
     }
 
     match /statistik_jemaat_pusat/{document=**} {
       // Raw report copies remain internal to active administrators.
       allow read: if isActiveAdmin();
-
-      allow create: if
-        signedIn()
-        && request.resource.data.uid == request.auth.uid;
 
       allow update, delete: if isAdminWriter();
     }
