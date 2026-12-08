@@ -144,14 +144,8 @@
             kategori: kategoriVal,
             isi: isiVal,           // Field 'isi' agar terbaca di detail pesan menu.html
             target_jc: targetVal,  // Field 'target_jc' lowercase sesuai sistem
-            sudahDibaca: id ? [] : [], // Opsional: reset status baca jika diupdate, atau biarkan [] jika baru
             timestamp: firebase.firestore.FieldValue.serverTimestamp()
         };
-
-        // Jika ini pesan baru, tambahkan array pembaca kosong
-        if(!id) {
-            data.sudahDibaca = [];
-        }
 
         btn.disabled = true;
         try {
@@ -159,7 +153,7 @@
                 await db.collection("pengumuman_komsel").doc(id).update(data);
                 alert("Informasi berhasil diperbarui!");
             } else {
-                await db.collection("pengumuman_komsel").add(data);
+                await db.collection("pengumuman_komsel").add({ ...data, sudahDibaca: [] });
                 alert("Informasi terkirim ke Inbox!");
             }
             resetForm();
