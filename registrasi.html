@@ -1954,17 +1954,24 @@ document.getElementById("status_pernikahan").value,
             }
             const duplicateIdentity = e.code === "auth/email-already-in-use" ||
                 (!e.code && e.message === "Profil atau identitas sudah terdaftar.");
-            if (duplicateIdentity) {
-                await Swal.fire({
-                    icon: "warning",
-                    title: "Data Sudah Terdaftar",
-                    text: "Email dan/atau nomor WhatsApp sudah pernah digunakan. Silakan hubungi Administrator SIPAPUA untuk bantuan registrasi.",
-                    confirmButtonText: "Mengerti"
-                });
+            if (duplicateIdentity || e.code === "permission-denied") {
+                const message = "Pendaftaran belum dapat dilanjutkan. Mohon periksa kembali email dan nomor WhatsApp Anda atau hubungi Administrator SIPAPUA untuk mendapatkan bantuan.";
+                try {
+                    if (typeof window.Swal?.fire === "function") {
+                        await window.Swal.fire({
+                            icon: "warning",
+                            title: "Registrasi Belum Berhasil",
+                            text: message,
+                            confirmButtonText: "Mengerti"
+                        });
+                        return;
+                    }
+                } catch (_) {
+                    // Keep the neutral notice available when the popup fails.
+                }
+                alert(message);
             } else {
-                alert(e.code === "permission-denied"
-                    ? "Pendaftaran ditolak. Hubungi Administrator SIPAPUA untuk bantuan registrasi."
-                    : e.message);
+                alert(e.message);
             }
         } finally {
             registrationBusy = false;
