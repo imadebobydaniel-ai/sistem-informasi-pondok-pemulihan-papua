@@ -201,6 +201,11 @@
                 font-size: 14px;
             }
         }
+    .parent-reference-options { display: grid; gap: 4px; max-height: 12rem; overflow: auto; }
+    .parent-reference-option { width: 100%; min-height: 44px; padding: 8px; text-align: left;
+        overflow-wrap: anywhere; background: white; color: #183746; border: 1px solid #bdcbd2; border-radius: 6px; }
+    .parent-reference-option:focus-visible { outline: 2px solid #176c85; outline-offset: -3px; }
+    .parent-reference-status { font-size: 0.875rem; }
 </style>
     <style id="sipapua-terms-mobile-final">
         /* =====================================================
@@ -811,24 +816,33 @@
             class="dynamic-field"
             style="display:none;"
         >
+            <p>Untuk saran nama yang disetujui orang tua, verifikasi akun dengan email dan kata sandi di atas. Anda juga dapat mengetik nama manual.</p>
+            <button type="button" id="prepare-parent-account">Verifikasi atau cek akun pendaftaran</button>
+            <p id="parent-account-status" role="status"></p>
             <div class="grid-2">
 
                 <div class="form-group">
-                    <label>Nama Ayah</label>
+                    <label for="nama_ayah">Nama Ayah</label>
                     <input
                         type="text"
                         id="nama_ayah"
                         placeholder="Nama Ayah"
+                        aria-describedby="parent-ayah-status"
                     >
+                    <div id="parent-ayah-options" class="parent-reference-options" role="group" aria-label="Saran Nama Ayah"></div>
+                    <div id="parent-ayah-status" class="parent-reference-status" role="status"></div>
                 </div>
 
                 <div class="form-group">
-                    <label>Nama Ibu</label>
+                    <label for="nama_ibu">Nama Ibu</label>
                     <input
                         type="text"
                         id="nama_ibu"
                         placeholder="Nama Ibu"
+                        aria-describedby="parent-ibu-status"
                     >
+                    <div id="parent-ibu-options" class="parent-reference-options" role="group" aria-label="Saran Nama Ibu"></div>
+                    <div id="parent-ibu-status" class="parent-reference-status" role="status"></div>
                 </div>
 
             </div>
@@ -1042,6 +1056,9 @@
 <script src="https://www.gstatic.com/firebasejs/12.18.0/firebase-app-check-compat.js"></script>
 <script src="sipapua-maintenance.js"></script>
 <script src="sipapua-spark-registration.js"></script>
+<script src="sipapua-parent-name-match.js"></script>
+<script src="sipapua-parent-projection.js"></script>
+<script src="sipapua-parent-autocomplete.js"></script>
 <script src="sipapua-spark-member.js"></script>
 <script src="sipapua-registration.js"></script>
 <script src="sipapua-app-check.js"></script>
@@ -1653,13 +1670,100 @@ function validateRegistrationRequiredFields() {
         }
     }
 
+    async function establishRegistrationAccount(rawEmail, rawPass) {
+        const emailNormalized = rawEmail.trim().toLowerCase();
+        let user = auth.currentUser;
+        if (user && String(user.email || "").toLowerCase() !== emailNormalized) {
+            throw new Error("Akun lain masih masuk. Keluar melalui halaman masuk sebelum mendaftar.");
+        }
+        if (!user) {
+            let userCredential;
+            try {
+                userCredential = await auth.createUserWithEmailAndPassword(rawEmail, rawPass);
+            } catch (accountError) {
+                if (accountError.code !== "auth/email-already-in-use") throw accountError;
+                // Resume the same owned account after an interrupted attempt.
+                try {
+                    userCredential = await auth.signInWithEmailAndPassword(rawEmail, rawPass);
+                } catch (resumeError) {
+                    if (["auth/invalid-credential", "auth/wrong-password"].includes(resumeError.code)) {
+                        throw accountError;
+                    }
+                    throw resumeError;
+                }
+            }
+            user = userCredential.user;
+        }
+        return user;
+    }
+
+    let parentAccountBusy = false;
+    let parentVerificationSentAt = null;
+
+    async function prepareParentReferenceAccount() {
+        if (registrationPaused || registrationBusy || parentAccountBusy) return;
+        const email = document.getElementById("email");
+        const password = document.getElementById("pass");
+        const status = document.getElementById("parent-account-status");
+        const button = document.getElementById("prepare-parent-account");
+        if (document.getElementById("orang_tua_berjemaat").value !== "Ya") return;
+        const rawEmail = email.value.trim();
+        if (!rawEmail || !email.checkValidity() || password.value.length < 6) {
+            status.textContent = "Masukkan email yang valid dan kata sandi akun minimal enam karakter.";
+            return;
+        }
+
+        const rawPass = password.value;
+        parentAccountBusy = true;
+        button.disabled = true;
+        status.textContent = "Memeriksa akun pendaftaran...";
+        try {
+            const user = await establishRegistrationAccount(rawEmail, rawPass);
+            const stillCurrent = () => auth.currentUser === user &&
+                email.value.trim().toLowerCase() === rawEmail.toLowerCase() &&
+                document.getElementById("orang_tua_berjemaat").value === "Ya";
+            if (!stillCurrent()) return;
+            await user.reload();
+            if (!stillCurrent()) return;
+
+            // Only the applicant's own state is read. Registration remains a separate action.
+            const existing = await registrationService.ownProfile(user);
+            if (!stillCurrent()) return;
+            if (existing) {
+                status.textContent = "Profil telah terdaftar. Gunakan halaman masuk untuk melanjutkan.";
+                return;
+            }
+            if (user.emailVerified) {
+                await user.getIdToken(true);
+                if (stillCurrent()) {
+                    status.textContent = "Email terverifikasi. Hubungi administrator untuk akses yang disetujui orang tua, atau ketik nama manual.";
+                }
+                return;
+            }
+            if (parentVerificationSentAt !== null && Date.now() - parentVerificationSentAt < 60000) {
+                status.textContent = "Periksa email Anda sebelum meminta pengiriman ulang.";
+                return;
+            }
+            parentVerificationSentAt = Date.now();
+            const result = await sendVerificationEmail(user);
+            if (stillCurrent()) status.textContent = result.ok
+                ? "Periksa email Anda. Setelah membuka tautan verifikasi, tekan tombol ini lagi."
+                : "Email verifikasi belum dapat dikirim. Coba lagi nanti atau isi nama manual.";
+        } catch (_) {
+            status.textContent = "Akun belum dapat diverifikasi. Periksa email dan kata sandi, atau isi nama manual.";
+        } finally {
+            parentAccountBusy = false;
+            button.disabled = false;
+        }
+    }
+
     // --- LOGIKA REGISTRASI (VERSI TERUPDATE) ---
     async function handleRegistrasi() {
         if (registrationPaused) {
             showRegistrationMaintenance();
             return;
         }
-        if (registrationBusy || !validateRegistrationRequiredFields()) return;
+        if (registrationBusy || parentAccountBusy || !validateRegistrationRequiredFields()) return;
 
         const btnSubmit = document.getElementById("btnSubmit");
         const lokasiKode = document.getElementById("lokasi").value; 
@@ -1800,29 +1904,7 @@ return {
         selectedReference?.nij || ""
 };
                 });
-// 1. BUAT AKUN DI AUTHENTICATION
-            let user = auth.currentUser;
-            if (user && String(user.email || "").toLowerCase() !== emailNormalized) {
-                throw new Error("Akun lain masih masuk. Keluar melalui halaman masuk sebelum mendaftar.");
-            }
-            if (!user) {
-                let userCredential;
-                try {
-                    userCredential = await auth.createUserWithEmailAndPassword(rawEmail, rawPass);
-                } catch (accountError) {
-                    if (accountError.code !== "auth/email-already-in-use") throw accountError;
-                    // Resume the same owned account after an interrupted attempt.
-                    try {
-                        userCredential = await auth.signInWithEmailAndPassword(rawEmail, rawPass);
-                    } catch (resumeError) {
-                        if (["auth/invalid-credential", "auth/wrong-password"].includes(resumeError.code)) {
-                            throw accountError;
-                        }
-                        throw resumeError;
-                    }
-                }
-                user = userCredential.user;
-            }
+            const user = await establishRegistrationAccount(rawEmail, rawPass);
 
             // The callable atomically commits the complete profile, permanent
             // NIJ allocation, counter and both identity reservations.
@@ -1897,20 +1979,16 @@ parseInt(
 document.getElementById("nama_ayah")?.value?.trim() || "",
 
 
-                nama_ayah_uid:
-                    familyReferenceState.ayah?.uid || "",
+                nama_ayah_uid: "",
 
-                nama_ayah_nij:
-                    familyReferenceState.ayah?.nij || "",
+                nama_ayah_nij: "",
 
                 nama_ibu:
 document.getElementById("nama_ibu")?.value?.trim() || "",
 
-                nama_ibu_uid:
-                    familyReferenceState.ibu?.uid || "",
+                nama_ibu_uid: "",
 
-                nama_ibu_nij:
-                    familyReferenceState.ibu?.nij || "",
+                nama_ibu_nij: "",
 
                 status_pernikahan:
 document.getElementById("status_pernikahan").value,
@@ -3218,77 +3296,27 @@ document.getElementById("status_pernikahan").value,
             }
         }
     }
-    function initFamilyAutocompleteFields() {
-        const parentFields = [
-            {
-                type: "ayah",
-                inputId: "nama_ayah"
-            },
-            {
-                type: "ibu",
-                inputId: "nama_ibu"
-            }
-        ];
-
-        parentFields.forEach(
-            ({ type, inputId }) => {
-                const input =
-                    document.getElementById(
-                        inputId
-                    );
-
-                if (!input) {
-                    return;
-                }
-
-                /*
-                 * Jangan memasang listener dua kali.
-                 */
-                if (
-                    input.dataset.familyAutocompleteBound ===
-                    "1"
-                ) {
-                    return;
-                }
-
-                input.dataset.familyAutocompleteBound =
-                    "1";
-
-                input.addEventListener(
-                    "input",
-                    () => {
-                        handleFamilyReferenceInput(
-                            type,
-                            input.value
-                        );
-                    }
-                );
-            }
-        );
-
-        /*
-         * FIELD KELUARGA TIDAK WAJIB.
-         * Tidak ada required=true yang dipasang
-         * oleh Family Reference.
-         */
-        [
-            "nama_ayah",
-            "nama_ibu"
-        ].forEach(
-            (id) => {
-                const input =
-                    document.getElementById(
-                        id
-                    );
-
-                if (input) {
-                    input.required = false;
-                }
-            }
-        );
-    }
     // --- EVENT LISTENER SAAT HALAMAN DIBUKA ---
     document.addEventListener("DOMContentLoaded", () => {
+        document.getElementById("prepare-parent-account").addEventListener("click", prepareParentReferenceAccount);
+        const parentAutocomplete = window.SIPAPUA_PARENT_AUTOCOMPLETE;
+        const projection = window.SIPAPUA_PARENT_PROJECTION;
+        const matcher = window.SIPAPUA_PARENT_NAME_MATCH;
+        if (!registrationPaused && parentAutocomplete && projection && matcher) {
+          const parentReader = projection.create({db, auth, matcher});
+          parentAutocomplete.attach({
+            auth,
+            email: document.getElementById("email"),
+            enabled: document.getElementById("orang_tua_berjemaat"),
+            fields: ["ayah", "ibu"].map(field => ({
+                input: document.getElementById("nama_" + field),
+                results: document.getElementById("parent-" + field + "-options"),
+                status: document.getElementById("parent-" + field + "-status")
+            })),
+            search: parentReader.search,
+            confirm: parentReader.confirm
+          });
+        }
         const passInput = document.getElementById("pass");
         const eyeIcon = document.getElementById("eyeIcon");
 
@@ -3309,51 +3337,6 @@ document.getElementById("status_pernikahan").value,
         }
 
         handleOrangTuaBerjemaat();
-        /*
-         * Family autocomplete AYAH / IBU.
-         * Dipasang langsung seperti field ANAK.
-         */
-        const namaAyahInput =
-            document.getElementById("nama_ayah");
-
-        const namaIbuInput =
-            document.getElementById("nama_ibu");
-
-        if (
-            namaAyahInput &&
-            namaAyahInput.dataset.familyAutocompleteBound !== "1"
-        ) {
-            namaAyahInput.dataset.familyAutocompleteBound = "1";
-
-            namaAyahInput.addEventListener(
-                "input",
-                () => {
-                    handleFamilyReferenceInput(
-                        "ayah",
-                        namaAyahInput.value
-                    );
-                }
-            );
-        }
-
-        if (
-            namaIbuInput &&
-            namaIbuInput.dataset.familyAutocompleteBound !== "1"
-        ) {
-            namaIbuInput.dataset.familyAutocompleteBound = "1";
-
-            namaIbuInput.addEventListener(
-                "input",
-                () => {
-                    handleFamilyReferenceInput(
-                        "ibu",
-                        namaIbuInput.value
-                    );
-                }
-            );
-        }
-
-
         loadProvinsi();
         
         // Listener untuk Alamat Umum
