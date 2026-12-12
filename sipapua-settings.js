@@ -60,7 +60,18 @@
     }
 
     function clearSession(uid) {
-        root.sessionStorage.removeItem(startKey(uid));
+        // A blocked storage key must not prevent cleanup of the remaining keys.
+        const remove = (store, key) => {
+            try { root[store].removeItem(key); } catch (_) { /* Storage unavailable. */ }
+        };
+        if (uid) remove("sessionStorage", startKey(uid));
+        for (const key of ["sipapua_session_started_at", "sipapua_popup_dismissed"]) {
+            remove("sessionStorage", key);
+        }
+        for (const key of ["userUid", "userEmail", "userName", "userFoto", "userKomsel",
+            "adminLoggedIn", "adminUser", "adminUid", "adminRole", "adminAuthMode"]) {
+            remove("localStorage", key);
+        }
     }
 
     root.SIPAPUA_SETTINGS = Object.freeze({ watchTimeout, clearSession });
@@ -200,14 +211,8 @@
     async function logout(current) {
         requireSession(current);
         await auth.signOut();
-        if (auth.currentUser) return;
-        try {
-            clearSession(current.uid);
-            root.sessionStorage.removeItem("sipapua_session_started_at");
-            root.sessionStorage.removeItem("sipapua_popup_dismissed");
-            root.localStorage.removeItem("userEmail");
-            root.localStorage.removeItem("userUid");
-        } catch (_) { /* Auth sign-out already succeeded. */ }
+        if (auth.currentUser) throw new Error("Sesi masih aktif.");
+        clearSession(current.uid);
     }
 
     const refreshTimeout = watchTimeout(auth, logout, () => {
@@ -215,6 +220,8 @@
     });
 
     auth.onAuthStateChanged(async current => {
+        if (auth.currentUser !== current) return;
+        if (!current) clearSession(user?.uid);
         const request = ++generation;
         user = current && !current.isAnonymous ? current : null;
         profile = null;

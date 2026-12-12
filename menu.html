@@ -1213,14 +1213,15 @@ button.topbar-button { padding: 0; cursor: pointer; }
     </div>
 
 
-    <div id="modal-logout" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.6); z-index: 10001; justify-content: center; align-items: center;">
+    <div id="modal-logout" role="dialog" aria-modal="true" aria-labelledby="logout-title" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.6); z-index: 100001; justify-content: center; align-items: center;">
         <div style="background: white; width: 85%; max-width: 320px; border-radius: 20px; text-align: center; padding: 25px; box-shadow: 0 10px 30px rgba(0,0,0,0.2);">
             <i class="fa-solid fa-circle-exclamation" style="font-size: 50px; color: #dc3545; margin-bottom: 15px;"></i>
-            <h3 style="margin-bottom: 10px; color: var(--biru-tua);">Konfirmasi Keluar</h3>
+            <h3 id="logout-title" style="margin-bottom: 10px; color: var(--biru-tua);">Konfirmasi Keluar</h3>
             <p style="font-size: 14px; color: #666; margin-bottom: 25px;">Sistem akan menutup sesi Anda. Yakin ingin keluar?</p>
+            <p id="logout-status" role="status" aria-live="polite"></p>
             <div style="display: flex; gap: 10px;">
-                <button onclick="closeLogoutModal()" style="flex: 1; padding: 14px; border-radius: 12px; border: 1px solid #ddd; background: #f8f9fa; font-weight: bold;">Batal</button>
-                <button onclick="executeLogout()" style="flex: 1; padding: 14px; border-radius: 12px; border: none; background: #dc3545; color: white; font-weight: bold;">Keluar</button>
+                <button type="button" onclick="closeLogoutModal()" style="flex: 1; padding: 14px; border-radius: 12px; border: 1px solid #ddd; background: #f8f9fa; font-weight: bold;">Batal</button>
+                <button type="button" onclick="executeLogout()" style="flex: 1; padding: 14px; border-radius: 12px; border: none; background: #dc3545; color: white; font-weight: bold;">Keluar</button>
             </div>
         </div>
     </div>
@@ -1497,7 +1498,7 @@ button.topbar-button { padding: 0; cursor: pointer; }
             <span>KONTAK</span>
         </a>
 
-        <a href="javascript:void(0)" onclick="confirmLogout()" class="nav-item logout-btn">
+        <a href="#modal-logout" aria-haspopup="dialog" onclick="confirmLogout(); return false;" class="nav-item logout-btn">
             <div class="icon-circle"><i class="fa-solid fa-power-off"></i></div>
             <span>KELUAR</span>
         </a>
@@ -1624,7 +1625,10 @@ button.topbar-button { padding: 0; cursor: pointer; }
     if (!firebase.apps.length) { firebase.initializeApp(firebaseConfig); }
     const db = firebase.firestore();
     const auth = firebase.auth();
-    const userUid = localStorage.getItem("userUid");
+    const logoutDialog = document.getElementById("modal-logout");
+    const logoutStatus = document.getElementById("logout-status");
+    let logoutBusy = false;
+    let logoutUser = null;
 
     let memberPresenceHeartbeatId = null;
     let activePresenceUid = null;
@@ -1635,6 +1639,7 @@ button.topbar-button { padding: 0; cursor: pointer; }
     let profileGeneration = 0;
 
     auth.onAuthStateChanged((user) => {
+        if (auth.currentUser !== user) return;
         loadMemberHeader(user);
         if (!user) {
             if (memberPresenceHeartbeatId) {
@@ -1645,6 +1650,7 @@ button.topbar-button { padding: 0; cursor: pointer; }
                 friendRequestsUnsubscribe();
                 friendRequestsUnsubscribe = null;
             }
+            if (!logoutBusy) finishLogout(activePresenceUid);
             activePresenceUid = null;
             return;
         }
@@ -1739,6 +1745,7 @@ button.topbar-button { padding: 0; cursor: pointer; }
 
         const presenceRef = db.collection("presence").doc(user.uid);
         const existing = await presenceRef.get();
+        if (logoutBusy || auth.currentUser !== user) return;
         const presence = {
             online: true,
             lastSeen: firebase.firestore.FieldValue.serverTimestamp(),
@@ -1766,16 +1773,7 @@ button.topbar-button { padding: 0; cursor: pointer; }
     }
 
     window.SIPAPUA_SETTINGS?.watchTimeout(auth, async user => {
-        let wait;
-        try {
-            await Promise.race([markPresenceOffline(user.uid), new Promise(resolve => { wait = setTimeout(resolve, 1500); })]);
-        } finally {
-            clearTimeout(wait);
-        }
-        if (auth.currentUser !== user) return;
-        await auth.signOut();
-        clearMemberSession(user.uid);
-        window.location.replace("index.html");
+        await endMenuSession(user);
     }, () => console.warn("Logout otomatis belum dapat dijalankan."));
 
     let ytPlayer;
@@ -3227,24 +3225,79 @@ button.topbar-button { padding: 0; cursor: pointer; }
     }
 
     function tutupKartuDigital() { document.getElementById('modalKartuDigital').style.display = 'none'; }
-    function confirmLogout() { document.getElementById('modal-logout').style.display = 'flex'; }
-    function closeLogoutModal() { document.getElementById('modal-logout').style.display = 'none'; }
-    function clearMemberSession(uid) {
+    function confirmLogout() {
+        if (logoutBusy) return;
+        logoutUser = auth.currentUser;
+        logoutStatus.textContent = "";
+        logoutDialog.style.display = "flex";
+        logoutDialog.querySelector("button").focus();
+    }
+
+    function closeLogoutModal() {
+        if (logoutBusy) return;
+        logoutUser = null;
+        logoutDialog.style.display = "none";
+        document.querySelector(".logout-btn").focus();
+    }
+
+    document.addEventListener("keydown", event => {
+        if (event.key === "Escape" && logoutDialog.style.display === "flex") closeLogoutModal();
+    });
+
+    function finishLogout(uid) {
+        if (auth.currentUser) return;
+        window.SIPAPUA_SETTINGS?.clearSession(uid);
+        memberPresenceProfiles.clear();
+        window.location.replace("index.html");
+    }
+
+    async function endMenuSession(user) {
+        if (logoutBusy || !user || auth.currentUser !== user) return;
+        logoutBusy = true;
+        const buttons = logoutDialog.querySelectorAll("button");
+        buttons.forEach(button => { button.disabled = true; });
+        logoutStatus.textContent = "Sedang keluar…";
         try {
-            if (uid) window.SIPAPUA_SETTINGS?.clearSession(uid);
-            sessionStorage.removeItem("sipapua_popup_dismissed");
-            sessionStorage.removeItem("sipapua_session_started_at");
-            localStorage.removeItem("userEmail");
-            localStorage.removeItem("userUid");
-        } catch (_) { /* Firebase Auth sign-out already succeeded. */ }
+            // Firestore can queue writes indefinitely offline. Presence is best effort.
+            let timeout;
+            try {
+                await Promise.race([
+                    Promise.resolve().then(() => markPresenceOffline(user.uid)).catch(() => {}),
+                    new Promise(resolve => { timeout = setTimeout(resolve, 1500); })
+                ]);
+            } finally {
+                clearTimeout(timeout);
+            }
+            if (auth.currentUser === user) await auth.signOut();
+            if (auth.currentUser) throw new Error("Sesi masih aktif.");
+            finishLogout(user.uid);
+        } catch (_) {
+            logoutBusy = false;
+            buttons.forEach(button => { button.disabled = false; });
+            if (auth.currentUser !== user) {
+                closeLogoutModal();
+                if (!auth.currentUser) finishLogout(user.uid);
+                return;
+            }
+            logoutStatus.textContent = "Belum berhasil keluar. Silakan coba lagi.";
+            if (logoutDialog.style.display !== "flex") {
+                console.warn("Logout otomatis belum dapat dijalankan.");
+            }
+        }
     }
+
     function executeLogout() {
-        const uid = auth.currentUser?.uid;
-        markPresenceOffline(uid).finally(() => auth.signOut()).then(() => {
-            clearMemberSession(uid);
-            window.location.href = "index.html";
-        });
+        if (logoutDialog.style.display !== "flex" || logoutBusy) return;
+        if (!logoutUser || logoutUser !== auth.currentUser) {
+            closeLogoutModal();
+            return;
+        }
+        return endMenuSession(logoutUser);
     }
+
+    window.addEventListener("pageshow", event => {
+        if (event.persisted) window.location.reload();
+    });
 
     let cardScanHandled = false;
     function onScanSuccess(decodedText) {
