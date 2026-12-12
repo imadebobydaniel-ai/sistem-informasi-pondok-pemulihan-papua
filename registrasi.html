@@ -201,11 +201,6 @@
                 font-size: 14px;
             }
         }
-    .parent-reference-options { display: grid; gap: 4px; max-height: 12rem; overflow: auto; }
-    .parent-reference-option { width: 100%; min-height: 44px; padding: 8px; text-align: left;
-        overflow-wrap: anywhere; background: white; color: #183746; border: 1px solid #bdcbd2; border-radius: 6px; }
-    .parent-reference-option:focus-visible { outline: 2px solid #176c85; outline-offset: -3px; }
-    .parent-reference-status { font-size: 0.875rem; }
 </style>
     <style id="sipapua-terms-mobile-final">
         /* =====================================================
@@ -283,6 +278,23 @@
                     translate(-50%, -50%) !important;
             }
         }
+        #form_orang_tua .grid-2 > .form-group { min-width: 0; }
+        #form_orang_tua [id$="_reference_results"]:not(:empty),
+        #form_orang_tua [id$="_reference_selected"]:not(:empty) {
+            margin-top: 6px;
+        }
+        .parent-profile {
+            display:flex; flex-wrap:wrap; align-items:center; width:100%;
+            gap:8px; font:12px/1.4 "Segoe UI",Arial,sans-serif; color:#495967;
+            text-align:left; overflow-wrap:anywhere; box-sizing:border-box;
+        }
+        .parent-profile > img { width:48px; height:58px; object-fit:contain; border-radius:6px; }
+        .parent-profile > span { flex:1 1 130px; min-width:0; display:grid; gap:2px; }
+        .parent-profile strong { color:#003366; font-size:14px; }
+        .parent-profile [data-field="registered"] { color:#19613a; font-weight:600; }
+        [id$="_reference_selected"] > .parent-profile {
+            padding:8px; border:1px solid #7db58a; background:#f2fbf4; border-radius:8px;
+        }
     </style>
     <style id="sipapua-terms-button-fix">
         #terms-modal #btn-agree-submit {
@@ -323,6 +335,7 @@
             pointer-events: none !important;
         }
     </style>
+<script src="sipapua-parent-directory.js"></script>
 </head>
 <body>
 
@@ -816,9 +829,6 @@
             class="dynamic-field"
             style="display:none;"
         >
-            <p>Untuk saran nama yang disetujui orang tua, verifikasi akun dengan email dan kata sandi di atas. Anda juga dapat mengetik nama manual.</p>
-            <button type="button" id="prepare-parent-account">Verifikasi atau cek akun pendaftaran</button>
-            <p id="parent-account-status" role="status"></p>
             <div class="grid-2">
 
                 <div class="form-group">
@@ -827,10 +837,10 @@
                         type="text"
                         id="nama_ayah"
                         placeholder="Nama Ayah"
-                        aria-describedby="parent-ayah-status"
+                        aria-describedby="ayah_reference_results"
                     >
-                    <div id="parent-ayah-options" class="parent-reference-options" role="group" aria-label="Saran Nama Ayah"></div>
-                    <div id="parent-ayah-status" class="parent-reference-status" role="status"></div>
+                    <div id="ayah_reference_selected"></div>
+                    <div id="ayah_reference_results" aria-live="polite"></div>
                 </div>
 
                 <div class="form-group">
@@ -839,10 +849,10 @@
                         type="text"
                         id="nama_ibu"
                         placeholder="Nama Ibu"
-                        aria-describedby="parent-ibu-status"
+                        aria-describedby="ibu_reference_results"
                     >
-                    <div id="parent-ibu-options" class="parent-reference-options" role="group" aria-label="Saran Nama Ibu"></div>
-                    <div id="parent-ibu-status" class="parent-reference-status" role="status"></div>
+                    <div id="ibu_reference_selected"></div>
+                    <div id="ibu_reference_results" aria-live="polite"></div>
                 </div>
 
             </div>
@@ -1056,9 +1066,6 @@
 <script src="https://www.gstatic.com/firebasejs/12.18.0/firebase-app-check-compat.js"></script>
 <script src="sipapua-maintenance.js"></script>
 <script src="sipapua-spark-registration.js"></script>
-<script src="sipapua-parent-name-match.js"></script>
-<script src="sipapua-parent-projection.js"></script>
-<script src="sipapua-parent-autocomplete.js"></script>
 <script src="sipapua-spark-member.js"></script>
 <script src="sipapua-registration.js"></script>
 <script src="sipapua-app-check.js"></script>
@@ -1697,73 +1704,13 @@ function validateRegistrationRequiredFields() {
         return user;
     }
 
-    let parentAccountBusy = false;
-    let parentVerificationSentAt = null;
-
-    async function prepareParentReferenceAccount() {
-        if (registrationPaused || registrationBusy || parentAccountBusy) return;
-        const email = document.getElementById("email");
-        const password = document.getElementById("pass");
-        const status = document.getElementById("parent-account-status");
-        const button = document.getElementById("prepare-parent-account");
-        if (document.getElementById("orang_tua_berjemaat").value !== "Ya") return;
-        const rawEmail = email.value.trim();
-        if (!rawEmail || !email.checkValidity() || password.value.length < 6) {
-            status.textContent = "Masukkan email yang valid dan kata sandi akun minimal enam karakter.";
-            return;
-        }
-
-        const rawPass = password.value;
-        parentAccountBusy = true;
-        button.disabled = true;
-        status.textContent = "Memeriksa akun pendaftaran...";
-        try {
-            const user = await establishRegistrationAccount(rawEmail, rawPass);
-            const stillCurrent = () => auth.currentUser === user &&
-                email.value.trim().toLowerCase() === rawEmail.toLowerCase() &&
-                document.getElementById("orang_tua_berjemaat").value === "Ya";
-            if (!stillCurrent()) return;
-            await user.reload();
-            if (!stillCurrent()) return;
-
-            // Only the applicant's own state is read. Registration remains a separate action.
-            const existing = await registrationService.ownProfile(user);
-            if (!stillCurrent()) return;
-            if (existing) {
-                status.textContent = "Profil telah terdaftar. Gunakan halaman masuk untuk melanjutkan.";
-                return;
-            }
-            if (user.emailVerified) {
-                await user.getIdToken(true);
-                if (stillCurrent()) {
-                    status.textContent = "Email terverifikasi. Hubungi administrator untuk akses yang disetujui orang tua, atau ketik nama manual.";
-                }
-                return;
-            }
-            if (parentVerificationSentAt !== null && Date.now() - parentVerificationSentAt < 60000) {
-                status.textContent = "Periksa email Anda sebelum meminta pengiriman ulang.";
-                return;
-            }
-            parentVerificationSentAt = Date.now();
-            const result = await sendVerificationEmail(user);
-            if (stillCurrent()) status.textContent = result.ok
-                ? "Periksa email Anda. Setelah membuka tautan verifikasi, tekan tombol ini lagi."
-                : "Email verifikasi belum dapat dikirim. Coba lagi nanti atau isi nama manual.";
-        } catch (_) {
-            status.textContent = "Akun belum dapat diverifikasi. Periksa email dan kata sandi, atau isi nama manual.";
-        } finally {
-            parentAccountBusy = false;
-            button.disabled = false;
-        }
-    }
-
     // --- LOGIKA REGISTRASI (VERSI TERUPDATE) ---
     async function handleRegistrasi() {
         if (registrationPaused) {
             showRegistrationMaintenance();
             return;
         }
-        if (registrationBusy || parentAccountBusy || !validateRegistrationRequiredFields()) return;
+        if (registrationBusy || !validateRegistrationRequiredFields()) return;
 
         const btnSubmit = document.getElementById("btnSubmit");
         const lokasiKode = document.getElementById("lokasi").value; 
@@ -1906,7 +1853,7 @@ return {
                 });
             const user = await establishRegistrationAccount(rawEmail, rawPass);
 
-            // The callable atomically commits the complete profile, permanent
+            // The Spark transaction commits the profile, permanent
             // NIJ allocation, counter and both identity reservations.
             profileWriteStarted = true;
             registrationUser = user;
@@ -1975,20 +1922,7 @@ parseInt(
 ) || 0,
                 anak: anakData,
 
-                nama_ayah:
-document.getElementById("nama_ayah")?.value?.trim() || "",
-
-
-                nama_ayah_uid: "",
-
-                nama_ayah_nij: "",
-
-                nama_ibu:
-document.getElementById("nama_ibu")?.value?.trim() || "",
-
-                nama_ibu_uid: "",
-
-                nama_ibu_nij: "",
+                ...parentNameFields(),
 
                 status_pernikahan:
 document.getElementById("status_pernikahan").value,
@@ -2240,21 +2174,51 @@ document.getElementById("status_pernikahan").value,
     function getFamilyReferencePhoto(data) {
         return String(
             data?.foto_profil ||
-            data?.url_berkas ||
             ""
         ).trim();
     }
 
-    async function findFamilyReferenceUsers(query) {
-        const cleanQuery=String(query||"").trim();
-        if(cleanQuery.length<2)return [];
-        if(!auth.currentUser)return []; // Free-text names remain available before login.
-        return []; // Free-text family names stay available; private directory lookup is paused.
+    // The registration contract accepts only names, even for selected rows.
+    function parentNameFields() {
+        return {
+            nama_ayah: document.getElementById("nama_ayah").value.trim(),
+            nama_ibu: document.getElementById("nama_ibu").value.trim(),
+            nama_ayah_uid: "", nama_ayah_nij: "", nama_ibu_uid: "", nama_ibu_nij: ""
+        };
     }
+
+    function parentCard(profile) {
+        const card = document.createElement("span");
+        card.className = "parent-profile";
+        const photo = document.createElement("img");
+        photo.alt = "Foto " + profile.nama;
+        photo.referrerPolicy = "no-referrer";
+        photo.src = profile.photo;
+        const info = document.createElement("span");
+        for (const [field, label] of [
+            ["nama", profile.nama], ["nij", "NIJ: " + profile.nij],
+            ["wilayah", "Wilayah Ibadah: " + profile.wilayah],
+            ["registered", "✓ Anggota terdaftar"]
+        ]) {
+            const line = document.createElement(field === "nama" ? "strong" : "span");
+            line.dataset.field = field;
+            line.textContent = label;
+            info.append(line);
+        }
+        card.append(photo, info);
+        return card;
+    }
+
+    function eligibleParent(type, row) {
+        const other = familyReferenceState[type === "ayah" ? "ibu" : "ayah"];
+        // A public card handle is never a Firebase identity.
+        return row.ref && row.ref !== other?.ref;
+    }
+
     function renderFamilyReferenceResults(
         type,
         users,
-        childIndex = null
+        childIndex = null, failed = false
     ) {
         const container =
             type === "ayah"
@@ -2355,7 +2319,9 @@ document.getElementById("status_pernikahan").value,
                         font-size:12px;
                     "
                 >
-                    Referensi yang berwenang belum tersedia. Masuk untuk mencari data yang telah disetujui; nama tetap dapat diisi tanpa tautan.
+                    ${type === "anak" ? "Nama anak dapat diisi secara manual." :
+                        failed ? "Pencarian nama sementara tidak tersedia. Silakan ketik nama secara manual." :
+                        "Nama yang Anda cari mungkin belum terdaftar."}
                 </div>
             `;
 
@@ -2410,6 +2376,15 @@ document.getElementById("status_pernikahan").value,
                     box-sizing:border-box;
                 `;
 
+                if (type !== "anak") {
+                    button.append(parentCard(user));
+                    button.style.overflowWrap = "anywhere";
+                    button.addEventListener("click", () => {
+                        if (container.contains(button)) selectFamilyReference(type, user);
+                    });
+                    container.appendChild(button);
+                    return;
+                }
                 const photoBox =
                     document.createElement(
                         "div"
@@ -2610,50 +2585,6 @@ document.getElementById("status_pernikahan").value,
                 );
         }
 
-        /*
-         * Untuk Ayah/Ibu, container dropdown boleh
-         * dibuat otomatis tepat di bawah input.
-         */
-        if (
-            input &&
-            !resultsContainer &&
-            (
-                type === "ayah" ||
-                type === "ibu"
-            )
-        ) {
-            const parent =
-                input.parentElement;
-
-            if (parent) {
-                parent.style.position =
-                    "relative";
-
-                resultsContainer =
-                    document.createElement(
-                        "div"
-                    );
-
-                resultsContainer.id =
-                    type === "ayah"
-                        ? "ayah_reference_results"
-                        : "ibu_reference_results";
-
-                resultsContainer.style.cssText = `
-                    position:absolute;
-                    top:calc(100% + 4px);
-                    left:0;
-                    right:0;
-                    z-index:99999;
-                    width:100%;
-                `;
-
-                parent.appendChild(
-                    resultsContainer
-                );
-            }
-        }
-
         if (
             !input ||
             !resultsContainer
@@ -2723,9 +2654,11 @@ document.getElementById("status_pernikahan").value,
         /*
          * Input kosong → dropdown ditutup.
          */
-        if (
-            cleanValue.length < 2
-        ) {
+        if (type !== "anak") {
+            cancelParentSearch(type);
+            if (!familyReferenceState[type]) document.getElementById(type + "_reference_selected").replaceChildren();
+        }
+        if (cleanValue.length < 2) {
             resultsContainer.innerHTML =
                 "";
 
@@ -2757,34 +2690,40 @@ document.getElementById("status_pernikahan").value,
             childIndex
         );
     }
-    function searchFamilyReference(
-        type,
-        query,
-        childIndex = null
-    ) {
-        const timerKey =
-            `${type}-${childIndex ?? "single"}`;
+    const parentVersions = {ayah: 0, ibu: 0};
+    function cancelParentSearch(type) {
+        clearTimeout(familySearchTimers[type]);
+        parentVersions[type]++;
+    }
 
-        clearTimeout(
-            familySearchTimers[timerKey]
-        );
-
-        familySearchTimers[timerKey] =
-            setTimeout(
-                async () => {
-                    const users =
-                        await findFamilyReferenceUsers(
-                            query
-                        );
-
-                    renderFamilyReferenceResults(
-                        type,
-                        users,
-                        childIndex
-                    );
-                },
-                350
-            );
+    function searchFamilyReference(type, query, childIndex = null) {
+        if (type === "anak") {
+            // HEAD keeps child references manual.
+            const key = "anak-" + childIndex;
+            clearTimeout(familySearchTimers[key]);
+            familySearchTimers[key] = setTimeout(() =>
+                renderFamilyReferenceResults(type, [], childIndex), 350);
+            return;
+        }
+        const version = parentVersions[type];
+        const current = () => version === parentVersions[type] &&
+            document.getElementById("nama_" + type).value.trim() === query;
+        familySearchTimers[type] = setTimeout(async () => {
+            if (!current()) return;
+            try {
+                const rows = await window.SIPAPUA_PARENT_DIRECTORY.search(query);
+                if (!current()) return;
+                const eligible = rows.filter(row => eligibleParent(type, row));
+                if (rows.length && !eligible.length) {
+                    document.getElementById(type + "_reference_results").textContent =
+                        "Profil ini sudah dipilih sebagai orang tua.";
+                    return;
+                }
+                renderFamilyReferenceResults(type, eligible);
+            } catch {
+                if (current()) renderFamilyReferenceResults(type, [], null, true);
+            }
+        }, 350);
     }
 
     function renderFamilyReferenceSelection(
@@ -2809,6 +2748,10 @@ document.getElementById("status_pernikahan").value,
             return;
         }
 
+        if (type !== "anak") {
+            container.replaceChildren(parentCard(reference));
+            return;
+        }
         container.innerHTML = `
             <div
                 style="
@@ -2873,6 +2816,15 @@ document.getElementById("status_pernikahan").value,
         reference,
         childIndex = null
     ) {
+        if (type !== "anak") {
+            if (!eligibleParent(type, reference)) {
+                document.getElementById(type + "_reference_results").textContent =
+                    "Profil ini sudah dipilih sebagai orang tua.";
+                return;
+            }
+            cancelParentSearch(type);
+            // Keep the projected card in memory only.
+        }
         if (type === "ayah") {
             familyReferenceState.ayah =
                 reference;
@@ -3228,6 +3180,8 @@ document.getElementById("status_pernikahan").value,
             aktif;
 
         if (!aktif) {
+            cancelParentSearch("ayah");
+            cancelParentSearch("ibu");
             wilayahEl.value = "";
 
             const namaAyah =
@@ -3298,24 +3252,11 @@ document.getElementById("status_pernikahan").value,
     }
     // --- EVENT LISTENER SAAT HALAMAN DIBUKA ---
     document.addEventListener("DOMContentLoaded", () => {
-        document.getElementById("prepare-parent-account").addEventListener("click", prepareParentReferenceAccount);
-        const parentAutocomplete = window.SIPAPUA_PARENT_AUTOCOMPLETE;
-        const projection = window.SIPAPUA_PARENT_PROJECTION;
-        const matcher = window.SIPAPUA_PARENT_NAME_MATCH;
-        if (!registrationPaused && parentAutocomplete && projection && matcher) {
-          const parentReader = projection.create({db, auth, matcher});
-          parentAutocomplete.attach({
-            auth,
-            email: document.getElementById("email"),
-            enabled: document.getElementById("orang_tua_berjemaat"),
-            fields: ["ayah", "ibu"].map(field => ({
-                input: document.getElementById("nama_" + field),
-                results: document.getElementById("parent-" + field + "-options"),
-                status: document.getElementById("parent-" + field + "-status")
-            })),
-            search: parentReader.search,
-            confirm: parentReader.confirm
-          });
+        if (!registrationPaused) {
+            for (const type of ["ayah", "ibu"]) {
+                const input = document.getElementById("nama_" + type);
+                input.addEventListener("input", () => handleFamilyReferenceInput(type, input.value));
+            }
         }
         const passInput = document.getElementById("pass");
         const eyeIcon = document.getElementById("eyeIcon");
