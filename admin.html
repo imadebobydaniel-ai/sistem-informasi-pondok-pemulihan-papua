@@ -211,6 +211,10 @@
         .metric-tickets { --metric-color: #39a7ff; }
         .metric-reports { --metric-color: var(--orange); }
         .metric-news { --metric-color: var(--purple); }
+        .activity-list { min-height: 95px; max-height: 220px; overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 8px; align-content: start; padding: 12px; border: 1px dashed rgba(123,164,199,.2); border-radius: 13px; color: #8299b0; font-size: 11px; line-height: 1.5; scrollbar-color: rgba(0,217,255,.38) rgba(123,164,199,.08); scrollbar-width: thin; }
+        .activity-entry { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid rgba(123,164,199,.1); }
+        .activity-entry:last-child { border-bottom: 0; }
+        .activity-entry time { flex: 0 0 auto; color: #718ba5; font-size: 10px; }
 
         .dashboard-grid { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(300px, .75fr); gap: 14px; margin-top: 14px; }
         .dashboard-panel { min-width: 0; padding: 20px; }
@@ -220,7 +224,8 @@
         .panel-title p { margin: 3px 0 0; color: var(--text-muted); font-size: 10px; }
         .empty-state { min-height: 95px; display: grid; place-items: center; padding: 18px; border: 1px dashed rgba(123,164,199,.2); border-radius: 13px; color: #8299b0; text-align: center; font-size: 11px; line-height: 1.6; }
         .empty-state i { display: block; margin-bottom: 8px; color: #54738e; font-size: 20px; }
-        .chart-empty { min-height: 145px; }
+        .chart-empty { min-height: 290px; place-items: stretch; align-content: start; padding: 10px; overflow-x: auto; }
+        .dashboard-activity-svg { display: block; width: 100%; min-width: 0; height: auto; }
 
         .status-list { display: grid; gap: 0; }
         .status-row { justify-content: space-between; gap: 12px; min-height: 47px; border-bottom: 1px solid rgba(135,171,202,.1); }
@@ -255,6 +260,9 @@
             body { padding: 18px; }
             .module-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
             .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 850px) {
+            .dashboard-activity-grid { grid-template-columns: 1fr; }
         }
         @media (max-width: 760px) {
             body { padding: 12px; }
@@ -364,18 +372,18 @@
         </section>
 
         <section aria-labelledby="summaryTitle">
-            <div class="section-heading"><i class="fas fa-layer-group" aria-hidden="true"></i><h2 id="summaryTitle">Ringkasan Sistem</h2><span>Data live belum tersedia di dashboard</span></div>
+            <div class="section-heading"><i class="fas fa-layer-group" aria-hidden="true"></i><h2 id="summaryTitle">Ringkasan Sistem</h2><span id="dashboardRefreshState">Memuat data dashboard…</span></div>
             <div class="summary-grid">
-                <article class="metric-card metric-people"><div class="metric-top"><span>Total Jemaat</span><i class="fas fa-users" aria-hidden="true"></i></div><strong class="metric-value">—</strong><span class="metric-note">Belum tersedia</span></article>
-                <article class="metric-card metric-tickets"><div class="metric-top"><span>Tiket Masuk</span><i class="fas fa-ticket-alt" aria-hidden="true"></i></div><strong class="metric-value">—</strong><span class="metric-note">Belum tersedia</span></article>
-                <article class="metric-card metric-reports"><div class="metric-top"><span>Laporan Tahun Ini</span><i class="fas fa-file-alt" aria-hidden="true"></i></div><strong class="metric-value">—</strong><span class="metric-note">Belum tersedia</span></article>
-                <article class="metric-card metric-news"><div class="metric-top"><span>Berita Dipublikasikan</span><i class="fas fa-newspaper" aria-hidden="true"></i></div><strong class="metric-value">—</strong><span class="metric-note">Belum tersedia</span></article>
+                <article class="metric-card metric-people" data-dashboard-metric="people"><div class="metric-top"><span>Total Jemaat</span><i class="fas fa-users" aria-hidden="true"></i></div><strong class="metric-value">—</strong><span class="metric-note">Memuat…</span></article>
+                <article class="metric-card metric-tickets" data-dashboard-metric="tickets"><div class="metric-top"><span>Tiket Masuk</span><i class="fas fa-ticket-alt" aria-hidden="true"></i></div><strong class="metric-value">—</strong><span class="metric-note">Memuat…</span></article>
+                <article class="metric-card metric-reports" data-dashboard-metric="reports"><div class="metric-top"><span>Laporan Tahun Ini</span><i class="fas fa-file-alt" aria-hidden="true"></i></div><strong class="metric-value">—</strong><span class="metric-note">Sumber laporan tahunan belum tersedia</span></article>
+                <article class="metric-card metric-news" data-dashboard-metric="news"><div class="metric-top"><span>Berita Dipublikasikan</span><i class="fas fa-newspaper" aria-hidden="true"></i></div><strong class="metric-value">—</strong><span class="metric-note">Memuat…</span></article>
             </div>
         </section>
 
-        <div class="dashboard-grid">
-            <section class="dashboard-panel" aria-labelledby="activityTitle"><div class="panel-title"><span class="panel-title-icon"><i class="fas fa-stream" aria-hidden="true"></i></span><div><h2 id="activityTitle">Aktivitas Terbaru</h2><p>Aktivitas dari sumber data yang tersedia</p></div></div><div class="empty-state"><div><i class="far fa-clock" aria-hidden="true"></i>Belum ada aktivitas terbaru.</div></div></section>
-            <section class="dashboard-panel" aria-labelledby="chartTitle"><div class="panel-title"><span class="panel-title-icon"><i class="fas fa-chart-area" aria-hidden="true"></i></span><div><h2 id="chartTitle">Statistik Aktivitas</h2><p>Tren aktivitas sistem</p></div></div><div class="empty-state chart-empty"><div><i class="fas fa-wave-square" aria-hidden="true"></i>Statistik akan tersedia setelah data aktivitas terkumpul.</div></div></section>
+        <div class="dashboard-grid dashboard-activity-grid">
+            <section class="dashboard-panel" aria-labelledby="activityTitle"><div class="panel-title"><span class="panel-title-icon"><i class="fas fa-stream" aria-hidden="true"></i></span><div><h2 id="activityTitle">Aktivitas Terbaru</h2><p>Aktivitas audit terbaru yang diizinkan</p></div></div><div class="activity-list" id="dashboardActivityList" aria-live="polite">Memuat aktivitas…</div></section>
+            <section class="dashboard-panel" aria-labelledby="chartTitle"><div class="panel-title"><span class="panel-title-icon"><i class="fas fa-chart-area" aria-hidden="true"></i></span><div><h2 id="chartTitle">Statistik Aktivitas</h2><p id="dashboardActivityStatus">Menghitung seluruh audit tujuh hari terakhir…</p></div></div><div class="empty-state chart-empty" id="dashboardActivityChart" aria-live="polite"><div>Memuat statistik aktivitas…</div></div></section>
         </div>
 
         <div class="dashboard-grid">
@@ -383,11 +391,11 @@
                 <div class="status-list">
                     <div class="status-row"><span class="status-service"><i class="fas fa-database" aria-hidden="true"></i>Database</span><span class="status-badge" id="databaseStatus">Belum diverifikasi</span></div>
                     <div class="status-row"><span class="status-service"><i class="fas fa-fingerprint" aria-hidden="true"></i>Authentication</span><span class="status-badge" id="authStatus">Belum diverifikasi</span></div>
-                    <div class="status-row"><span class="status-service"><i class="fas fa-plug" aria-hidden="true"></i>API / Service</span><span class="status-badge">Tidak dipantau</span></div>
-                    <div class="status-row"><span class="status-service"><i class="fas fa-cloud" aria-hidden="true"></i>Storage</span><span class="status-badge">Belum diverifikasi</span></div>
+                    <div class="status-row"><span class="status-service"><i class="fas fa-plug" aria-hidden="true"></i>Firestore REST API</span><span class="status-badge" id="apiStatus">Belum diverifikasi</span></div>
+                    <div class="status-row"><span class="status-service"><i class="fas fa-cloud" aria-hidden="true"></i>Storage</span><span class="status-badge" id="storageStatus">Tidak dipantau</span></div>
                 </div>
             </section>
-            <section class="dashboard-panel" aria-labelledby="storageTitle"><div class="panel-title"><span class="panel-title-icon"><i class="fas fa-hdd" aria-hidden="true"></i></span><div><h2 id="storageTitle">Penyimpanan Data</h2><p>Kapasitas penggunaan</p></div></div><div class="storage-empty"><div><i class="fas fa-database" aria-hidden="true"></i>Informasi penyimpanan belum tersedia</div></div></section>
+            <section class="dashboard-panel" aria-labelledby="storageTitle"><div class="panel-title"><span class="panel-title-icon"><i class="fas fa-hdd" aria-hidden="true"></i></span><div><h2 id="storageTitle">Penyimpanan Data</h2><p>Kapasitas penggunaan</p></div></div><div class="storage-empty"><div><i class="fas fa-database" aria-hidden="true"></i><span id="dashboardStorageStatus">Data penggunaan belum tersedia.</span></div></div></section>
         </div>
 
         <section class="dashboard-panel" aria-labelledby="accessTitle" style="margin-top:14px"><div class="panel-title"><span class="panel-title-icon"><i class="fas fa-user-lock" aria-hidden="true"></i></span><div><h2 id="accessTitle">Akses Sistem</h2><p>Informasi sesi administrator saat ini</p></div></div>
@@ -396,11 +404,11 @@
                 <div class="access-row"><span class="access-label">Role</span><span class="access-value" id="accessRole">—</span></div>
                 <div class="access-row"><span class="access-label">Authentication mode</span><span class="access-value" id="accessAuthMode">Firebase Auth</span></div>
                 <div class="access-row"><span class="access-label">Session</span><span class="access-value">Timeout idle 30 menit</span></div>
-                <div class="access-row"><span class="access-label">Akun diverifikasi</span><span class="access-value" id="accessVerifiedAt">—</span></div>
+                <div class="access-row"><span class="access-label">Verifikasi email</span><span class="access-value" id="accessVerifiedAt">Memuat status…</span></div>
             </div>
         </section>
     </main>
-    <footer class="dashboard-footer">SIPAPUA · Dashboard Administrator</footer>
+    <footer class="dashboard-footer">SIPAPUA · Dashboard Administrator · <span id="dashboardLastUpdated">Memuat data dashboard…</span></footer>
 </div>
 
 <script>
@@ -421,6 +429,7 @@
 <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
 <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-auth.js"></script>
 <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js"></script>
+<script src="admin-dashboard-data.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.25/jspdf.plugin.autotable.min.js"></script>
 
@@ -438,6 +447,7 @@
 
     const auth = firebase.auth();
     const db = firebase.firestore();
+    let adminDashboardDataController = null;
 
 const MASTER_UID = "hXo6v5OKhkMVtRAAuUqcYcASplo2";
     // Authorization: exactly the active admin roles firestore.rules accepts
@@ -580,12 +590,6 @@ const MASTER_UID = "hXo6v5OKhkMVtRAAuUqcYcASplo2";
         document.getElementById("accessUser").textContent = account;
         document.getElementById("accessRole").textContent = adminRoleLabel(role);
         document.getElementById("accessAuthMode").textContent = "Firebase Auth";
-        document.getElementById("accessVerifiedAt").textContent = new Date().toLocaleString("id-ID");
-        document.getElementById("authStatus").textContent = "Terverifikasi";
-        document.getElementById("authStatus").classList.add("verified");
-        document.getElementById("databaseStatus").textContent = "Akses terverifikasi";
-        document.getElementById("databaseStatus").classList.add("verified");
-        document.querySelector(".online-indicator").style.display = "inline-flex";
         box.style.display = "block";
     }
 
@@ -594,6 +598,7 @@ const MASTER_UID = "hXo6v5OKhkMVtRAAuUqcYcASplo2";
     });
 
     auth.onAuthStateChanged(async (user) => {
+        if (adminDashboardDataController) adminDashboardDataController.stop();
         if (!user) {
             window.location.replace("login_cyber.html");
             return;
@@ -635,6 +640,10 @@ const MASTER_UID = "hXo6v5OKhkMVtRAAuUqcYcASplo2";
 
             renderAdminIdentity(user, adminData, role);
             applyAdminMenuAccess(role);
+            if (!adminDashboardDataController) {
+                adminDashboardDataController = window.AdminDashboardData.createController({ db, document, auth, windowObject: window, documentObject: document });
+            }
+            adminDashboardDataController.start(user, adminData, role);
 
             // Database Jemaat dipisahkan ke database-jemaat.html.
             resetIdleTimer();
