@@ -139,13 +139,45 @@
       setStatus('Memverifikasi akses jadwal pelayanan…','loading');
       try{
         await client.get('/api/member/session');
-        if(!current(generation,client))return;
-        stopRealtime=await client.watchScheduleChanges(()=>void refreshMember(client,generation),status=>{
-          if(!current(generation,client))return;
-          if(status==='SUBSCRIBED'){setStatus('Sinkronisasi jadwal aktif.','loading');void refreshMember(client,generation);}
-          else if(['CHANNEL_ERROR','TIMED_OUT','CLOSED'].includes(status))setStatus('Sinkronisasi sementara tidak tersedia. Jadwal akan diperbarui saat koneksi kembali.','error');
-        });
-      }catch(error){if(current(generation,client))fail(error.message||'Jadwal pelayanan gagal dimuat.');}
+      }catch(error){
+        if(current(generation,client)){
+          fail(error.message||'Status akun belum dapat diperiksa.');
+        }
+        return;
+      }
+
+      if(!current(generation,client))return;
+
+      await refreshMember(client,generation);
+
+      if(!current(generation,client))return;
+
+      try{
+        const stop=await client.watchScheduleChanges(
+          ()=>void refreshMember(client,generation),
+          connectionStatus=>{
+            if(!current(generation,client))return;
+
+            if(connectionStatus==='SUBSCRIBED'){
+              void refreshMember(client,generation);
+            }else if(['CHANNEL_ERROR','TIMED_OUT','CLOSED'].includes(connectionStatus)){
+              console.warn('[SIPAPUA Jadwal] Realtime:',connectionStatus);
+            }
+          }
+        );
+
+        if(!current(generation,client)){
+          if(typeof stop==='function')await stop();
+          return;
+        }
+
+        stopRealtime=stop;
+
+      }catch{
+        if(current(generation,client)){
+          console.warn('[SIPAPUA Jadwal] Realtime unavailable');
+        }
+      }
     },error=>{++sessionGeneration;closeRealtime();activeClient=null;records=[];fail(error.message);});
   })();
 })();</script>

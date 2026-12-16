@@ -47,12 +47,12 @@ export function createFirebaseAccountStateReader({
       const users = body?.users;
       if (!Array.isArray(users) || users.length !== 1) throw new Error("firebase_account_response_invalid");
       const user = users[0];
-      if (!user || user.localId !== uid || typeof user.disabled !== "boolean" ||
+      if (!user || user.localId !== uid || (user.disabled !== undefined && typeof user.disabled !== "boolean") ||
           typeof user.validSince !== "string" || !/^\d{1,16}$/.test(user.validSince) ||
           !Number.isSafeInteger(Number(user.validSince))) {
         throw new Error("firebase_account_response_invalid");
       }
-      return { disabled: user.disabled, revoked: (authTime as number) < Number(user.validSince) };
+      return { disabled: user.disabled === true, revoked: (authTime as number) < Number(user.validSince) };
     } catch {
       // Authentication state cannot be established: callers fail closed.
       throw new Error("firebase_account_unavailable");
