@@ -32,6 +32,11 @@
     .session{display:flex;flex-direction:column;min-width:0;gap:.6rem;padding:.7rem;border:1px solid var(--line);border-radius:.85rem;background:#0b2e2f}.session.is-cancelled{border-color:#704348;background:#2c2425}
     .poster-frame{width:100%;aspect-ratio:4/3;overflow:hidden;border-radius:.6rem;background:#123436;display:grid;place-items:center}.poster{display:block;width:100%;height:100%;object-fit:contain;object-position:center;background:#123436}.session-copy{display:flex;flex-direction:column;align-items:flex-start;gap:.35rem;min-width:0;overflow-wrap:break-word}.theme{display:block;width:100%;min-width:0;font-weight:750;line-height:1.4;overflow-wrap:break-word}.minister{display:block;width:100%;color:var(--muted);font-size:.9rem;overflow-wrap:break-word}.time{color:var(--gold);font-size:1rem;font-weight:900}.detail{width:100%;min-height:44px;margin-top:auto;border:0;border-radius:.65rem;background:var(--gold);color:#172521;padding:.55rem .7rem;font-weight:800;cursor:pointer}.status-pill{display:inline-block;margin-top:.2rem;border:1px solid #55765e;border-radius:99px;padding:.15rem .5rem;color:var(--ok);font-size:.72rem;font-weight:800;white-space:normal;overflow-wrap:break-word}.status-pill.cancelled{border-color:#8e555a;color:var(--danger)}
     .empty,.error,.loading{margin:1rem 0;padding:1.5rem 1rem;border:1px solid var(--line);border-radius:1rem;background:var(--card);text-align:center;color:var(--muted)}.error{color:var(--danger);border-color:#754448}
+    .pending::before{content:"";display:block;margin:0 auto .75rem;width:2rem;height:2rem;border:3px solid var(--line);border-top-color:var(--gold);border-right-color:var(--gold);border-radius:50%;animation:spin .85s linear infinite}
+    @keyframes spin{to{transform:rotate(360deg)}}
+    @media(prefers-reduced-motion:reduce){.pending::before{animation:none}}
+    .placeholders{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr))}
+    .placeholders span{height:7rem;border-radius:1rem;background:linear-gradient(var(--line),var(--line)) 1rem center/4rem 5rem no-repeat,linear-gradient(var(--line),var(--line)) 6rem 2rem/48% .85rem no-repeat,linear-gradient(var(--line),var(--line)) 6rem 4rem/32% .65rem no-repeat,var(--card)}
     dialog{width:min(92vw,38rem);max-height:min(88dvh,52rem);overflow:auto;border:1px solid #6e775f;border-radius:1rem;background:var(--light);color:#172521;padding:0;box-shadow:0 24px 80px #0009}dialog::backdrop{background:#001818c9}.dialog-body{padding:1rem 1.1rem 1.2rem}.dialog-top{display:flex;justify-content:space-between;gap:.8rem;align-items:start}.dialog-top h2{margin:.25rem 0}.dialog-body dl{display:grid;grid-template-columns:minmax(7rem,1fr) minmax(0,2fr);gap:.4rem .8rem;margin:1rem 0}.dialog-body dt{font-weight:800}.dialog-body dd{margin:0;white-space:pre-line;overflow-wrap:anywhere}.close{border:1px solid #526c64;background:transparent;color:#172521}
     @media(max-width:520px){.shell{padding-inline:max(.8rem,env(safe-area-inset-left)) max(.8rem,env(safe-area-inset-right))}.bar{height:3.5rem}.filter-row{display:block}.filter-title{display:block;margin-bottom:.25rem}.dialog-body dl{grid-template-columns:1fr;gap:.1rem}.dialog-body dd{margin-bottom:.55rem}}
     @media(min-width:680px){.schedule-list{grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr))}}
@@ -43,14 +48,15 @@
 <main class="shell">
   <header class="bar"><a class="back" href="menu.html" aria-label="Kembali ke menu jemaat">← <span>Menu</span></a><span class="brand">SIPAPUA</span></header>
   <section class="hero"><p class="eyebrow">Ibadah · Persekutuan · Pelayanan</p><h1>Jadwal Pelayanan SIPAPUA</h1><p class="lede">Temukan waktu ibadah dan pelayanan di wilayah Anda.</p></section>
-  <p class="notice" id="development">Jadwal pelayanan belum diterbitkan. Informasi akan tersedia setelah backend dan publikasi Administrator diaktifkan.</p>
+
   <section id="filters" class="filters" aria-label="Filter jadwal pelayanan" hidden>
     <div class="filter-row"><p class="filter-title" id="area-label">Wilayah</p><div class="chips" id="area-chips" role="group" aria-labelledby="area-label"></div><select id="area" aria-label="Pilih wilayah"><option value="">Semua wilayah</option><option value="abepura">Abepura</option><option value="sentani">Sentani</option><option value="doyo">Doyo</option><option value="arso-1">Arso 1</option><option value="arso-2">Arso 2</option></select></div>
     <div class="filter-row"><p class="filter-title" id="category-label">Kategori</p><div class="chips" id="schedule-segments" role="group" aria-labelledby="category-label"></div><select id="view" aria-label="Pilih kategori"><option value="upcoming">Semua mendatang</option><option value="sunday-worship">Ibadah Minggu</option><option value="other-ministry">Pelayanan lainnya</option><option value="week">Minggu ini</option></select></div>
     <div class="filter-row"><p class="filter-title" id="date-label">Tanggal</p><div class="chips" id="date-strip" role="group" aria-labelledby="date-label"></div></div>
   </section>
   <div class="section-head" id="results-header" hidden><h2 id="results-title">Jadwal mendatang</h2><span>Waktu Indonesia Timur · WIT</span></div>
-  <p id="status" class="loading" role="status" aria-live="polite">Memeriksa sesi anggota…</p>
+  <p id="status" class="loading pending" data-state="initial" role="status" aria-live="polite" aria-atomic="true">Memuat jadwal pelayanan...</p>
+  <div class="placeholders" aria-hidden="true"><span></span><span></span><span></span></div>
   <p id="sign-in" hidden><a href="index.html">Masuk ke SIPAPUA</a></p>
   <section id="schedules" class="schedule-list" aria-labelledby="results-title"></section>
 </main>
@@ -78,7 +84,14 @@
     /^\d{4}-\d{2}-\d{2}$/.test(String(r.date))&&Number.isFinite(Date.parse(`${r.date}T00:00:00Z`))&&new Date(`${r.date}T00:00:00Z`).toISOString().slice(0,10)===r.date&&
     timePattern.test(String(r.startTime))&&timePattern.test(String(r.endTime))&&r.endTime>r.startTime;
   function safePosterUrl(value){if(typeof value!=="string")return null;try{const u=new URL(value,location.origin);const object=/^\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.(jpg|png|webp)$/i;const local=u.origin===location.origin&&/^\/__r8\/posters/.test(u.pathname)&&object.test(u.pathname.slice("/__r8/posters".length));const hosted=u.protocol==="https:"&&u.hostname.endsWith(".supabase.co")&&u.pathname.startsWith("/storage/v1/object/sign/jadwal-posters/")&&object.test(u.pathname.slice("/storage/v1/object/sign/jadwal-posters".length))&&u.searchParams.get("token")&&[...u.searchParams.keys()].every(key=>key==="token")&&!u.hash;return local||hosted?u.href:null}catch{return null}}
-  function setStatus(message,state="loading"){status.textContent=message;status.className=state;status.hidden=!message;}
+  const placeholders=document.querySelector(".placeholders");
+  function setStatus(message,state,style=state){
+    status.dataset.state=state;
+    status.textContent=message;
+    status.className=style;
+    placeholders.hidden=!status.classList.contains("pending");
+  }
+  function loading(){setStatus("Memuat jadwal pelayanan...","authenticated","loading pending")}
   function updateChips(select,holder){const draw=()=>{holder.replaceChildren();for(const option of select.options){const b=document.createElement("button");b.type="button";b.className="chip";b.textContent=option.textContent;b.setAttribute("aria-pressed",String(option.value===select.value));b.addEventListener("click",()=>{select.value=option.value;select.dispatchEvent(new Event("change"))});holder.append(b)}};select.addEventListener("change",draw);select.hidden=true;draw();return draw;}
   updateChips(area,byId("area-chips"));const drawCategoryChips=updateChips(view,byId("schedule-segments"));
   function updateCategoryFilters(){const selected=view.value;const labels=[...new Map(["Ibadah Minggu","Pelayanan lainnya",...records.map(record=>categoryLabel(record.category))].map(label=>[label.normalize("NFKC").trim().replace(/\s+/g," ").toLowerCase(),label])).values()];const choices=[["upcoming","Semua mendatang"],["sunday-worship","Ibadah Minggu"],["other-ministry","Pelayanan lainnya"],...labels.filter(label=>!Object.values(categoryNames).includes(label)).map(label=>[label,label]),["week","Minggu ini"]];view.replaceChildren(...choices.map(([value,label])=>new Option(label,value)));view.value=[...view.options].some(option=>option.value===selected)?selected:"upcoming";drawCategoryChips();}
@@ -90,10 +103,32 @@
   function el(tag,text,className){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(className)n.className=className;return n}
   let lastPosterRecovery=0;
   function posterImage(record){const frame=el("div",undefined,"poster-frame"),img=el("img",undefined,"poster");img.src=record.posterUrl||"poster-fallback.svg";img.alt=record.posterUrl?`Poster ${record.title}`:"Ilustrasi Jadwal Pelayanan SIPAPUA";img.loading="lazy";img.onerror=()=>{img.onerror=null;let recoverable=false;try{const source=new URL(record.posterUrl,location.origin);recoverable=source.hostname.endsWith(".supabase.co")||loopbackHosts.includes(source.hostname)&&source.pathname.startsWith("/__r8/posters/")}catch{}if(recoverable&&Date.now()-lastPosterRecovery>30000&&activeClient){lastPosterRecovery=Date.now();void refreshMember(activeClient,sessionGeneration)}img.src="poster-fallback.svg"};frame.append(img);return frame}
-  function detail(record){byId("detail-title").textContent=record.title;const content=byId("detail-content"),dl=document.createElement("dl");const entries=[["Tema khotbah",record.theme?.trim()||"Tema khotbah belum tercatat"],["Tanggal",dateFormat.format(new Date(`${record.date}T00:00:00+09:00`))],["Waktu",`${record.startTime}${record.endTime?`?${record.endTime}`:""} WIT`],["Kategori",categoryLabel(record.category)],["Wilayah",areaNames[record.area]],["Lokasi",record.venue],["Pelayan firman",record.leader],["Petugas",Array.isArray(record.officers)?record.officers.join("\n"):""],["Ayat",record.scripture],["Keterangan",record.publicNotes],["Status",record.status==="cancelled"?"Dibatalkan":"Diterbitkan"]];for(const[k,v]of entries){if(typeof v!=="string"||!v.trim())continue;dl.append(el("dt",k),el("dd",v))}content.replaceChildren();if(record.posterUrl)content.append(posterImage(record));content.append(dl);byId("detail-dialog").showModal()}
+  let detailId=null;
+  function detail(record){detailId=record.id;byId("detail-title").textContent=record.title;const content=byId("detail-content"),dl=document.createElement("dl");const entries=[["Tema khotbah",record.theme?.trim()||"Tema khotbah belum tercatat"],["Tanggal",dateFormat.format(new Date(`${record.date}T00:00:00+09:00`))],["Waktu",`${record.startTime}${record.endTime?`?${record.endTime}`:""} WIT`],["Kategori",categoryLabel(record.category)],["Wilayah",areaNames[record.area]],["Lokasi",record.venue],["Pelayan firman",record.leader],["Petugas",Array.isArray(record.officers)?record.officers.join("\n"):""],["Ayat",record.scripture],["Keterangan",record.publicNotes],["Status",record.status==="cancelled"?"Dibatalkan":"Diterbitkan"]];for(const[k,v]of entries){if(typeof v!=="string"||!v.trim())continue;dl.append(el("dt",k),el("dd",v))}content.replaceChildren();if(record.posterUrl)content.append(posterImage(record));content.append(dl);if(!byId("detail-dialog").open)byId("detail-dialog").showModal()}
   function card(group){const first=group[0],article=el("article",undefined,"show-card");article.dataset.scheduleIds=group.map(item=>item.id).join(",");const body=el("div",undefined,"card-body"),meta=el("div",undefined,"card-meta");meta.append(el("span",categoryLabel(first.category)),el("span",`\u00b7 ${areaNames[first.area]}`));if(group.length>1)meta.append(el("span",`${group.length} sesi`));const sessions=el("div",undefined,"session-list");for(const r of group){const row=el("section",undefined,"session");row.dataset.scheduleId=r.id;if(r.status==="cancelled")row.classList.add("is-cancelled");row.append(posterImage(r));const copy=el("div",undefined,"session-copy");copy.append(el("strong",`${r.startTime}\u2013${r.endTime} WIT`,"time"),el("span",r.theme?.trim()||"Tema khotbah belum tercatat","theme"),el("span",r.leader||"Pelayan belum dicantumkan","minister"),el("span",r.status==="cancelled"?"Dibatalkan":"Diterbitkan",`status-pill${r.status==="cancelled"?" cancelled":""}`));const b=el("button","Detail pelayanan","detail");b.type="button";b.setAttribute("aria-label",`Detail ${r.title}, ${r.startTime} WIT`);b.addEventListener("click",()=>detail(r));row.append(copy,b);sessions.append(row)}body.append(meta,el("h3",first.title),el("p",`${first.venue} \u00b7 ${dateFormat.format(new Date(`${first.date}T00:00:00+09:00`))}`,"location"),sessions);article.append(body);return article}
-  function render(){const shown=records.filter(passes);const groups=groupRecords(shown);byId("results-title").textContent=view.selectedOptions[0].textContent;schedules.replaceChildren(...groups.map(card));if(groups.length)setStatus(`${shown.length} sesi dalam ${groups.length} kelompok pelayanan.`,"loading");else setStatus("Jadwal pelayanan belum tersedia.","empty")}
-  function fail(message){filters.hidden=true;byId("results-header").hidden=true;schedules.replaceChildren();setStatus(message,"error")}
+  function render(){
+    if(filters.hidden)return;
+    const shown=records.filter(passes),groups=groupRecords(shown);
+    byId("results-title").textContent=view.selectedOptions[0].textContent;
+    schedules.replaceChildren(...groups.map(card));
+    if(groups.length)setStatus(`${shown.length} sesi dalam ${groups.length} kelompok pelayanan.`,"ready","loading");
+    else if(records.length)setStatus("Tidak ada jadwal yang sesuai dengan filter.","filtered","empty");
+    else setStatus("Jadwal pelayanan belum diterbitkan.","empty");
+  }
+  function clearDetails(){
+    const dialog=byId("detail-dialog");
+    detailId=null;
+    if(dialog.open)dialog.close();
+    byId("detail-title").textContent="";
+    byId("detail-content").replaceChildren();
+  }
+  function clearResults(){
+    records=[];clearDetails();schedules.replaceChildren();filters.hidden=true;
+    byId("results-header").hidden=true;byId("results-title").textContent="Jadwal mendatang";
+    area.value="";view.value="upcoming";selectedDate="all";
+    updateCategoryFilters();buildDates();area.dispatchEvent(new Event("change"));
+  }
+  function fail(message,state="error"){clearResults();setStatus(message,state,"error")}
   area.addEventListener("change",render);view.addEventListener("change",render);byId("close-detail").addEventListener("click",()=>byId("detail-dialog").close());
   const loopbackHosts=["127.0.0.1","localhost","::1"];
   if(loopbackHosts.includes(location.hostname)&&!window.firebase){
@@ -101,47 +136,95 @@
     byId("sign-in").hidden=true;
     return;
   }
-  let sessionGeneration=0,refreshVersion=0,refreshRunning=false,refreshQueued=false,stopRealtime=null,stopAuth=null,activeClient=null,lastExternalRefresh=0;
+  let sessionGeneration=0,refreshRunning=false,refreshQueued=false,stopRealtime=null,stopAuth=null,activeClient=null,lastExternalRefresh=0;
+  let verified=false,stopIdentity,disposed=false;
+  const auth=()=>window.firebase?.apps?.length ? window.firebase.auth() : null;
+  function invalidate(){
+    stopIdentity?.();stopIdentity=null;
+    ++sessionGeneration;activeClient=null;verified=false;refreshRunning=false;refreshQueued=false;
+    lastExternalRefresh=0;lastPosterRecovery=0;closeRealtime();clearResults();
+  }
+  function denied(error){
+    invalidate();
+    setStatus([401,403].includes(error?.status)?error.message:"Akses jadwal tidak dapat diverifikasi. Silakan masuk kembali.","denied","error");
+  }
+  function bounded(request){
+    let timer;
+    const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error("timeout")),25000)});
+    return Promise.race([request,timeout]).finally(()=>clearTimeout(timer));
+  }
+  const initialTimer=setTimeout(()=>{
+    if(status.dataset.state==="initial")fail("Jadwal gagal dimuat. Muat ulang halaman.");
+  },30000);
   function closeRealtime(){const stop=stopRealtime;stopRealtime=null;if(stop)void Promise.resolve(stop()).catch(()=>{});}
   function current(generation,client){return generation===sessionGeneration&&activeClient===client}
   async function refreshMember(client,generation){
-    if(!current(generation,client))return;
-    refreshVersion++;
+    if(!verified||!current(generation,client))return;
     if(refreshRunning){refreshQueued=true;return}
     refreshRunning=true;
+    if(!filters.hidden)status.dataset.state="refreshing";
+    else loading();
     try{
       do{
-        refreshQueued=false;const version=refreshVersion;
+        refreshQueued=false;
         try{
-          const result=await client.get('/api/member/schedules');
-          if(!Array.isArray(result))throw new Error('Respons jadwal tidak valid.');
-          if(!current(generation,client)||version!==refreshVersion)continue;
-          const uniqueRows=new Map();for(const row of result){if(row&&typeof row.id==="string"&&!uniqueRows.has(row.id))uniqueRows.set(row.id,row)}
+          const result=await bounded(client.get('/api/member/schedules'));
+          if(!Array.isArray(result)||result.some(row=>!row||typeof row.status!=="string"||(row.status==="published"&&!validRecord(row))))throw new Error('Respons jadwal tidak valid.');
+          if(!current(generation,client)||refreshQueued)continue;
+          const uniqueRows=new Map();for(const row of result){if(row.status==="published"&&!uniqueRows.has(row.id))uniqueRows.set(row.id,row)}
           records=[...uniqueRows.values()].map(({id,area,category,title,date,startTime,endTime,venue,leader,officers,theme,scripture,publicNotes,status,publishedAt,posterUrl})=>({
             id,area,category,title,date,startTime,endTime,venue,leader,theme,scripture,publicNotes,status,publishedAt,posterUrl:safePosterUrl(posterUrl),
             officers:Array.isArray(officers)?officers.filter(person=>typeof person?.name==='string').map(({name,role})=>role?name+' — '+role:name):[],
           }));
+          if(byId("detail-dialog").open){
+            const next=records.find(row=>row.id===detailId);
+            if(next)detail(next);else clearDetails();
+          }
           updateCategoryFilters();
-          byId('development').hidden=true;filters.hidden=false;byId('results-header').hidden=false;render();
-        }catch(error){if(current(generation,client)&&version===refreshVersion)fail(error.message);}
+          filters.hidden=false;byId("results-header").hidden=false;render();
+        }catch(error){
+          if(!current(generation,client))return;
+          if([401,403].includes(error.status)||String(error.code||"").startsWith("auth/")){
+            denied(error);return;
+          }
+          const transient=error.status>=500 && error.code!=="auth_account_status_unavailable";
+          if(transient&&schedules.childElementCount){
+            setStatus("Pembaruan gagal. Jadwal terakhir masih ditampilkan.","refresh-error","error");
+          }else fail("Jadwal gagal dimuat. Silakan coba lagi.");
+        }
       }while(refreshQueued&&current(generation,client));
-    }finally{refreshRunning=false;}
+    }finally{if(current(generation,client))refreshRunning=false;}
   }
   function refreshOnReturn(){if(document.visibilityState!=='visible'||!activeClient)return;const now=Date.now();if(now-lastExternalRefresh<2000)return;lastExternalRefresh=now;void refreshMember(activeClient,sessionGeneration);}
   document.addEventListener('visibilitychange',refreshOnReturn);
   window.addEventListener('online',refreshOnReturn);
-  window.addEventListener('pagehide',()=>{closeRealtime();stopAuth?.();document.removeEventListener('visibilitychange',refreshOnReturn);window.removeEventListener('online',refreshOnReturn);},{once:true});
+  window.addEventListener('pagehide',()=>{
+    disposed=true;clearTimeout(initialTimer);invalidate();stopAuth?.();
+    document.removeEventListener('visibilitychange',refreshOnReturn);window.removeEventListener('online',refreshOnReturn);
+  },{once:true});
+  window.addEventListener("pageshow",event=>{if(event.persisted)location.reload()});
   void (async()=>{
     stopAuth=await window.SIPAPUA_JADWAL_API.watch(async client=>{
-      const generation=++sessionGeneration;closeRealtime();activeClient=client;records=[];schedules.replaceChildren();filters.hidden=true;byId('results-header').hidden=true;
+      if(disposed)return;
+      clearTimeout(initialTimer);invalidate();
+      const generation=sessionGeneration;activeClient=client;
       byId('sign-in').hidden=Boolean(client);
-      if(!client){activeClient=null;setStatus('Masuk dengan akun SIPAPUA untuk melihat jadwal.');return}
-      setStatus('Memverifikasi akses jadwal pelayanan…','loading');
+      if(!client){setStatus("Masuk dengan akun SIPAPUA untuk melihat jadwal.","signed-out","loading");return}
+      const identity=auth()?.currentUser;
+      if(auth()&&!identity){denied();return}
+      stopIdentity=auth()?.onAuthStateChanged(user=>{
+        if(current(generation,client)&&user!==identity){invalidate();setStatus("Sesi berubah. Muat ulang halaman.","changed","notice")}
+      });
+      loading();
       try{
-        await client.get('/api/member/session');
+        const actor=await bounded(client.get('/api/member/session'));
+        if(!current(generation,client))return;
+        if(identity&&(identity!==auth().currentUser||actor?.uid!==identity.uid)){denied();return}
+        verified=true;
       }catch(error){
         if(current(generation,client)){
-          fail(error.message||'Status akun belum dapat diperiksa.');
+          if([401,403].includes(error.status))denied(error);
+          else fail("Jadwal gagal dimuat. Muat ulang halaman.");
         }
         return;
       }
@@ -178,8 +261,9 @@
           console.warn('[SIPAPUA Jadwal] Realtime unavailable');
         }
       }
-    },error=>{++sessionGeneration;closeRealtime();activeClient=null;records=[];fail(error.message);});
-  })();
+    },error=>{if(!disposed)denied(error)});
+  })().catch(()=>{if(!disposed)denied()});
+
 })();</script>
 </body>
 </html>
