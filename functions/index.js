@@ -9,7 +9,6 @@ const {
 const { getAuth } = require("firebase-admin/auth");
 const { HttpsError } = require("firebase-functions/v2/https");
 const { buildRaporStatistics } = require("./rapor-stats");
-const { buildPublicStatistics } = require("./public-statistics");
 
 initializeApp();
 
@@ -36,11 +35,6 @@ exports.healthCheck = onCall(
 
 
 const db = getFirestore();
-const PUBLIC_STATISTICS_CACHE_MS = 60 * 1000;
-let publicStatisticsCache = null;
-let publicStatisticsCacheAt = 0;
-let publicStatisticsRequest = null;
-
 exports.findNearbyMembers = onCall(
     {
         region: "asia-southeast2",
@@ -1449,59 +1443,45 @@ exports.adminPreviewReportUidMigration = onCall(
         };
     }
 );
-exports.getRaporStatistics = onCall(
-    {
-        region: "asia-southeast2",
-        enforceAppCheck: false,
-        timeoutSeconds: 60,
-        memory: "256MiB"
-    },
-    async (request) => {
-        if (!request.auth) {
-            throw new HttpsError(
-                "unauthenticated",
-                "Autentikasi diperlukan untuk membaca Rapor."
-            );
-        }
-
-        return buildRaporStatistics(
-            db,
-            request.auth.uid
-        );
-    }
-);
-
+// Statistics are OFF. Do not query sensitive collections or return cached groups.
 exports.getPublicStatistics = onCall(
-    {
-        region: "asia-southeast2",
-        enforceAppCheck: false,
-        timeoutSeconds: 120,
-        memory: "1GiB",
-        maxInstances: 2
-    },
-    async () => {
-        if (
-            publicStatisticsCache &&
-            Date.now() - publicStatisticsCacheAt < PUBLIC_STATISTICS_CACHE_MS
-        ) {
-            return publicStatisticsCache;
-        }
-
-        if (!publicStatisticsRequest) {
-            publicStatisticsRequest = buildPublicStatistics(db)
-                .then(rows => {
-                    publicStatisticsCache = rows;
-                    publicStatisticsCacheAt = Date.now();
-                    return rows;
-                })
-                .finally(() => {
-                    publicStatisticsRequest = null;
-                });
-        }
-
-        return publicStatisticsRequest;
-    }
+    { region: "asia-southeast2", enforceAppCheck: false, maxInstances: 2 },
+    async () => []
 );
+
+// Per-instance defense in depth. Deployment quotas still require separate review.
+const raporCalls = new Map();
+async function authorizedRapor(request) {
+    const auth = request.auth;
+    const uid = auth?.uid;
+    if (typeof uid !== "string" || !uid.trim() || uid !== uid.trim() || uid.length > 128 ||
+        uid.includes("/") || uid === "." || uid === ".." ||
+        !auth.token?.firebase?.sign_in_provider || auth.token.firebase.sign_in_provider === "anonymous") {
+        throw new HttpsError("unauthenticated", "Autentikasi anggota diperlukan.");
+    }
+    const now = Date.now();
+    for (const [key, until] of raporCalls) if (until <= now) raporCalls.delete(key);
+    if (raporCalls.has(uid) || raporCalls.size >= 30) {
+        throw new HttpsError("resource-exhausted", "Coba lagi nanti.");
+    }
+    raporCalls.set(uid, now + 10000);
+    const users = db.collection("users");
+    const direct = await users.doc(uid).get();
+    const links = await users.where("uid", "==", uid).limit(2).get();
+    const profile = direct.exists ? direct : links.docs[0];
+    const data = profile?.data();
+    if (!profile || data?.status_akun !== "Aktif" ||
+        (data.uid !== uid && !(profile.id === uid && (data.uid === undefined || data.uid === ""))) ||
+        links.docs.some(doc => doc.id !== profile.id)) {
+        throw new HttpsError("permission-denied", "Profil tidak dapat diverifikasi.");
+    }
+    return buildRaporStatistics(db, uid);
+}
+exports.getRaporStatistics = onCall(
+    { region: "asia-southeast2", enforceAppCheck: false, timeoutSeconds: 60, memory: "256MiB", maxInstances: 2 },
+    authorizedRapor
+);
+
 const DEMO_PKS_WILAYAH = [
     "Abepura",
     "Sentani",
