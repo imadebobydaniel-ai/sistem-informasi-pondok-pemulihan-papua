@@ -39,175 +39,128 @@ function normalize(value) {
         .toLowerCase();
 }
 
-const REPORTING_TIME_ZONE = "Asia/Jayapura";
-const CIVIL_DAY_MS = 86400000;
-const WIT_DATE_PARTS = new Intl.DateTimeFormat(
-    "en-US-u-ca-gregory-nu-latn",
-    {
-        timeZone: REPORTING_TIME_ZONE,
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit"
+function dateFromValue(value) {
+    if (!value) {
+        return null;
     }
-);
 
-function isValidGregorianDate(year, month, day) {
-    if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day) ||
-        year < 1 || month < 1 || month > 12 || day < 1) return false;
-    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-    const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    return day <= days[month - 1];
+    if (
+        typeof value === "object" &&
+        typeof value.toDate === "function"
+    ) {
+        return value.toDate();
+    }
+
+    if (value instanceof Date) {
+        return value;
+    }
+
+    if (
+        typeof value === "string" &&
+        /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ) {
+        const [
+            year,
+            month,
+            day
+        ] = value.split("-").map(Number);
+
+        return new Date(
+            year,
+            month - 1,
+            day
+        );
+    }
+
+    const date = new Date(value);
+
+    return Number.isNaN(
+        date.getTime()
+    )
+        ? null
+        : date;
 }
 
-// Date objects in the Rapor calendar are WIT civil dates encoded at UTC midnight.
-// They are not instants; calendar operations must use UTC getters/setters only.
-function makeCivilDate(year, month, day) {
-    if (!isValidGregorianDate(year, month, day)) return null;
-    const date = new Date(0);
-    date.setUTCHours(0, 0, 0, 0);
-    date.setUTCFullYear(year, month - 1, day);
-    return date;
-}
+function getRecordDate(data) {
+    const candidates = [
+        data.tanggal_str,
+        data.tanggal,
+        data.tanggal_kegiatan,
+        data.gabungan_tanggal_pelaksanaan,
+        data.extension_tanggal,
+        data.created_at,
+        data.timestamp
+    ];
 
-function civilDateKey(date) {
-    return `${String(date.getUTCFullYear()).padStart(4, "0")}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
-}
+    for (const value of candidates) {
+        const date = dateFromValue(value);
 
-function civilMonthKey(date) {
-    return `${String(date.getUTCFullYear()).padStart(4, "0")}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
-}
-
-function civilDateFromInstant(value) {
-    if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
-        return { status: "invalid", date: null, reason: "invalid_instant" };
-    }
-    const parts = Object.fromEntries(WIT_DATE_PARTS.formatToParts(value).map(part => [part.type, part.value]));
-    const date = makeCivilDate(Number(parts.year), Number(parts.month), Number(parts.day));
-    return date
-        ? { status: "valid", date, reason: null }
-        : { status: "invalid", date: null, reason: "invalid_wit_calendar_date" };
-}
-
-function parseReportingDate(value) {
-    if (value === undefined || value === null || (typeof value === "string" && !value.trim())) {
-        return { status: "missing", date: null, reason: null };
-    }
-
-    if (value instanceof Date) return civilDateFromInstant(value);
-    if (typeof value === "number") return civilDateFromInstant(new Date(value));
-    if (typeof value === "object" && typeof value.toDate === "function") {
-        try { return civilDateFromInstant(value.toDate()); }
-        catch { return { status: "invalid", date: null, reason: "timestamp_conversion_failed" }; }
-    }
-    if (typeof value !== "string") return { status: "invalid", date: null, reason: "unsupported_date_type" };
-
-    const text = value.trim();
-    const isoDate = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    if (isoDate) {
-        const [, y, m, d] = isoDate.map(Number);
-        const date = makeCivilDate(y, m, d);
-        return date
-            ? { status: "valid", date, reason: null }
-            : { status: "invalid", date: null, reason: "impossible_calendar_date" };
-    }
-
-    const dayFirst = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
-    if (dayFirst) {
-        const [, day, month, year] = dayFirst.map(Number);
-        if (day <= 12 && month <= 12) return { status: "ambiguous", date: null, reason: "ambiguous_day_month_order" };
-        const date = makeCivilDate(year, month, day);
-        return date
-            ? { status: "valid", date, reason: null }
-            : { status: "invalid", date: null, reason: "impossible_calendar_date" };
-    }
-
-    const isoTimestamp = text.match(/^(\d{4})-(\d{2})-(\d{2})T/);
-    if (isoTimestamp) {
-        const [, y, m, d] = isoTimestamp.map(Number);
-        if (!isValidGregorianDate(y, m, d)) return { status: "invalid", date: null, reason: "impossible_calendar_date" };
-        if (!/(?:Z|[+-]\d{2}:\d{2})$/i.test(text)) {
-            return { status: "ambiguous", date: null, reason: "timezone_missing" };
+        if (date) {
+            return date;
         }
-        const instant = new Date(text);
-        return Number.isNaN(instant.getTime())
-            ? { status: "invalid", date: null, reason: "invalid_timestamp" }
-            : civilDateFromInstant(instant);
     }
 
-    // Preserve parseable legacy values as reviewable ambiguity; never guess their zone/order.
-    const legacy = new Date(text);
-    return Number.isNaN(legacy.getTime())
-        ? { status: "invalid", date: null, reason: "unrecognized_date_format" }
-        : { status: "ambiguous", date: null, reason: "unsupported_or_timezone_less_format" };
+    return null;
 }
 
-function reportingEventDateFields(record) {
-    const data = record?.data || record || {};
-    if (record?.collection === "laporan_komsel_umum" && normalize(data.kegiatan) === normalize("Absen Komsel Gabungan")) {
-        return ["gabungan_tanggal_pelaksanaan", "tanggal_str", "tanggal", "tanggal_kegiatan"];
-    }
-    if (record?.collection === "kehadiran_jemaat" && data.kegiatan === "Absen Extention") {
-        return ["extension_tanggal", "tanggal_kegiatan", "tanggal", "tanggal_str"];
-    }
-    if (record?.collection === "laporan_pelayanan") return ["tanggal", "tanggal_kegiatan", "tanggal_str"];
-    if (record?.collection === "laporan_bacaan") return ["tanggal_str", "tanggal"];
-    if (record?.collection === "kehadiran_jemaat" || record?.collection === "laporan_doa") {
-        return ["tanggal", "tanggal_str", "tanggal_kegiatan"];
-    }
-    return ["tanggal_str", "tanggal", "tanggal_kegiatan"];
+function dateKey(date) {
+    return date
+        .toISOString()
+        .slice(0, 10);
 }
 
-function resolveReportingDate(record) {
-    const data = record?.data || record || {};
-    for (const field of reportingEventDateFields(record)) {
-        const value = data[field];
-        if (value === undefined || value === null || (typeof value === "string" && !value.trim())) continue;
-        return { ...parseReportingDate(value), source: "event", field };
-    }
-    for (const field of ["timestamp", "created_at"]) {
-        const value = data[field];
-        if (value === undefined || value === null || (typeof value === "string" && !value.trim())) continue;
-        return { ...parseReportingDate(value), source: "submission_fallback", field };
-    }
-    return { status: "missing", date: null, reason: null, source: null, field: null };
-}
-
-function getRecordDate(record) {
-    const resolved = resolveReportingDate(record);
-    return resolved.status === "valid" ? resolved.date : null;
-}
-
-
-// Reporting dates are WIT civil days encoded at UTC midnight, not instants.
-function dateKey(date) { return civilDateKey(date); }
 function weekKey(date) {
-    const d = new Date(date.getTime());
-    const day = d.getUTCDay();
-    d.setUTCDate(d.getUTCDate() + (day === 0 ? -6 : 1 - day));
-    return civilDateKey(d);
-}
-function monthKey(date) { return civilMonthKey(date); }
-function yearKey(date) { return String(date.getUTCFullYear()); }
+    const d = new Date(date);
+    d.setHours(0, 0, 0, 0);
 
-function harmonizedAttendanceStatus(data) {
-    const values = [];
-    for (const value of [data.status, data.Status, data.status_doa]) {
-        if (value == null || (typeof value === "string" && !value.trim())) continue;
-        if (typeof value !== "string") return "";
-        const status = value.trim().toUpperCase();
-        if (status !== "HADIR" && status !== "TIDAK HADIR") return "";
-        values.push(status);
+    const day = d.getDay();
+    const offset =
+        day === 0
+            ? -6
+            : 1 - day;
+
+    d.setDate(
+        d.getDate() + offset
+    );
+
+    return dateKey(d);
+}
+
+function monthKey(date) {
+    return (
+        `${date.getFullYear()}-` +
+        `${String(
+            date.getMonth() + 1
+        ).padStart(2, "0")}`
+    );
+}
+
+function yearKey(date) {
+    return String(
+        date.getFullYear()
+    );
+}
+
+function isSuccessful(
+    indicatorKey,
+    data
+) {
+    if (
+        indicatorKey ===
+        "alkitab"
+    ) {
+        return true;
     }
-    return values.length && values.every(value => value === values[0]) ? values[0] : "";
-}
 
-function validRaporIdentity(value) {
-    return typeof value === "string" && value === value.trim() &&
-        /^[^/]{1,128}$/u.test(value) && value !== "." && value !== "..";
-}
+    const status = String(
+        data.status ||
+        data.status_doa ||
+        ""
+    )
+        .trim()
+        .toUpperCase();
 
-function isSuccessful(indicatorKey, data) {
-    return indicatorKey === "alkitab" || harmonizedAttendanceStatus(data) === "HADIR";
+    return status === "HADIR";
 }
 
 function matchesIndicator(
@@ -232,11 +185,10 @@ function matchesIndicator(
         indicator.collection ===
         "laporan_doa"
     ) {
-        // Unverified legacy or mismatched activity is not a confirmed Doa Puasa event.
-        return typeof data.kegiatan === "string" && data.kegiatan.trim() === "Doa Puasa Jemaat";
+        return true;
     }
 
-    return typeof data.kegiatan === "string" && normalize(
+    return normalize(
         data.kegiatan
     ) === normalize(
         indicator.kegiatan
@@ -340,7 +292,7 @@ function eventKey(
         indicatorKey === "gabungan"
     ) {
         return (
-            `${base}|` +
+            `${data.gabungan_tanggal_pelaksanaan || base}|` +
             `${normalize(data.gabungan_nama_komsel)}|` +
             `${normalize(data.gabungan_lokasi)}`
         );
@@ -393,21 +345,6 @@ async function buildRaporStatistics(
         profileSnapshot.exists
             ? profileSnapshot.data() || {}
             : {};
-
-    const profileCache = new Map([[uid, profileSnapshot]]);
-    async function validReportIdentity(data) {
-        if (!validRaporIdentity(data.uid)) return false;
-        const ref = data.profile_id;
-        if (ref === undefined) return true;
-        if (!validRaporIdentity(ref)) return false;
-        if (!profileCache.has(ref)) {
-            profileCache.set(ref, await db.collection("users").doc(ref).get());
-        }
-        const snapshot = profileCache.get(ref);
-        if (!snapshot.exists) return false;
-        const owner = (snapshot.data() || {}).uid;
-        return owner === data.uid || (ref === data.uid && (owner === undefined || owner === ""));
-    }
 
     const collections = [
         "laporan_bacaan",
@@ -488,10 +425,8 @@ async function buildRaporStatistics(
                 continue;
             }
 
-            if (indicatorKey !== "alkitab" && !harmonizedAttendanceStatus(data)) continue;
-
             const date =
-                getRecordDate({ collection: indicator.collection, data });
+                getRecordDate(data);
 
             if (!date) {
                 continue;
@@ -516,8 +451,6 @@ async function buildRaporStatistics(
                     continue;
                 }
             }
-
-            if (!(await validReportIdentity(data))) continue;
 
             const periods =
                 periodFor(date);
