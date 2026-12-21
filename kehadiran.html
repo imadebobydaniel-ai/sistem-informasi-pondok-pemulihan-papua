@@ -29,9 +29,60 @@
         #lock-display i { font-size: 80px; margin-bottom: 20px; }
         
         #extention-container, #gabungan-container, #reason-container { display: none; background: #fdfdfd; padding: 15px; border-radius: 15px; border: 1px dashed #ccc; margin-top: 10px; text-align: left; }
+        .card { min-width:0 }
+        #agenda-state { margin: -5px 0 18px; color:#23496a; font-size:14px; line-height:1.45 }
+        #agenda-check { background:none; border:0; min-height:44px; color:#006b55; font-weight:700; cursor:pointer; text-decoration:underline }
+        #jenis-kegiatan:focus-visible { outline:3px solid #16745e }
+        #attendance-notice { width:min(410px,calc(100% - 24px)); box-sizing:border-box; max-height:calc(100dvh - 24px); overflow:auto; border:0; border-radius:22px; padding:0; color:#142f49; box-shadow:0 22px 70px #00183355; text-align:center; overflow-wrap:anywhere }
+        #attendance-notice::backdrop { background:#061e38aa; backdrop-filter:blur(3px) }
+        #attendance-notice header { padding:20px 12px 18px; background:#082f54; border-bottom:3px solid #e6bb63 }
+        #attendance-notice h2 { color:white; font-size:clamp(17px,4vw,20px); margin:10px 0 0 }
+        #attendance-notice .notice-body { padding:0 clamp(14px,5vw,26px) 16px; font-size:15px; line-height:1.4 }
+        #attendance-notice p { margin:14px 0 }
+        #notice-agenda { display:block; font-size:17px; color:#083961 }
+        #attendance-notice dl { text-align:left; font-size:14px; margin:14px 0 }
+        #attendance-notice dt { color:#4c6175; font-size:13px }
+        #attendance-notice dd { margin:2px 0 10px; font-weight:600; font-variant-numeric:tabular-nums }
+        #attendance-notice .clock { background:#edf4fa; border-radius:14px; padding:10px; font-size:13px }
+        #notice-time { display:block; font-size:30px; letter-spacing:2px; font-variant-numeric:tabular-nums; line-height:1.25 }
+        #notice-ok { color:white; background:#007554; border:0; border-radius:12px; min-height:48px; width:100%; font:700 15px 'Segoe UI',sans-serif; cursor:pointer }
+        #notice-ok:focus-visible { outline:3px solid #bd841f; outline-offset:3px }
+        #attendance-notice footer { margin-top:15px; color:#486277; font-size:13px }
+        #attendance-notice svg { vertical-align:middle }
+        @media(max-width:480px){ body{padding:12px} .card{padding:20px 16px} #lock-display{overflow:auto;overflow-wrap:anywhere} }
+        @media(max-height:650px){
+            #attendance-notice header { padding:10px 8px }
+            #attendance-notice h2 { margin-top:4px }
+            #attendance-notice p, #attendance-notice dl { margin:8px 0 }
+            #attendance-notice dd { margin:0 0 5px }
+            #attendance-notice .clock { padding:5px }
+            #attendance-notice footer { margin-top:8px }
+            #attendance-notice .notice-body { padding-bottom:10px }
+        }
     </style>
 </head>
 <body>
+<dialog id="attendance-notice" aria-labelledby="notice-heading" aria-describedby="notice-intro notice-agenda">
+    <header>
+        <svg width="38" height="38" viewBox="0 0 40 40" aria-hidden="true">
+            <circle cx="20" cy="20" r="19" fill="#fff1ed"/>
+            <path d="M20 10v12m0 6v1" stroke="#bc423e" stroke-width="4" stroke-linecap="round"/>
+        </svg>
+        <h2 id="notice-heading">ABSENSI SUDAH TERCATAT</h2>
+    </header>
+    <div class="notice-body">
+        <p id="notice-intro">Shalom! Anda telah melakukan absensi untuk agenda kegiatan ini.</p>
+        <strong id="notice-agenda"></strong>
+        <dl>
+            <dt id="notice-label">Absensi terakhir</dt><dd id="notice-last"></dd>
+            <dt id="notice-opening">Waktu absensi berikutnya</dt><dd id="notice-next"></dd>
+        </dl>
+        <div class="clock">Sisa waktu <strong id="notice-time" role="timer"></strong><span id="notice-units">jam : menit : detik</span></div>
+        <p>Anda tetap dapat melakukan absensi untuk agenda kegiatan lainnya.</p>
+        <button id="notice-ok" type="button" autofocus>SAYA MENGERTI</button>
+        <footer><svg width="17" height="19" viewBox="0 0 18 20" aria-hidden="true"><path fill="#ba8523" d="M9 0 17 3v6q0 7-8 11Q1 16 1 9V3Z"/><path fill="none" stroke="white" stroke-width="2" d="m5 9 3 3 5-6"/></svg> Dilindungi Anti-Fraud SIPAPUA</footer>
+    </div>
+</dialog>
 
 <div id="lock-display">
     <i id="lock-icon"></i>
@@ -47,7 +98,7 @@
     <p id="reporting-window-message" role="status" aria-live="polite">Pelaporan harian dibuka pukul 00:01 WIT dan ditutup pukul 22:00 WIT.</p>
 
     <div class="menu-selector">
-        <label><i class="fa-solid fa-list-check"></i> Pilih Jenis Kegiatan:</label>
+        <label for="jenis-kegiatan"><i class="fa-solid fa-list-check"></i> Pilih Jenis Kegiatan:</label>
         <select id="jenis-kegiatan" onchange="cekJenisMenu()">
             <option value="Absen Ibadah Raya">Ibadah Raya</option>
             <option value="Absen Komsel Reguler">Komsel Reguler</option>
@@ -63,6 +114,9 @@
         </select>
     </div>
 
+    <div id="agenda-state"><span id="agenda-message" role="status">Memeriksa status agenda…</span>
+        <button type="button" id="agenda-check" hidden>Periksa lagi</button>
+    </div>
     <div id="wilayah-ibadah-container" style="display:block;">
         <label><i class="fa-solid fa-location-dot"></i> Pilih Wilayah:</label>
         <select id="wilayah-ibadah">
@@ -181,17 +235,6 @@
 
     let attendanceSending = false;
     const pendingAttendance = new Map();
-    const attendanceCollections = {
-        "Absen Komsel Reguler": "laporan_komsel_umum",
-        "Absen Komsel Gabungan": "laporan_komsel_umum",
-        "Doa Puasa Jemaat": "laporan_doa"
-    };
-    const dailyAttendanceKeys = {
-        "Absen Ibadah Raya": "ibadah",
-        "Absen Komsel Reguler": "komsel",
-        "Doa Puasa Jemaat": "doa"
-    };
-
     function showLockDisplay(type, title, msg) {
         const lock = document.getElementById('lock-display');
         const icon = document.getElementById('lock-icon');
@@ -280,8 +323,10 @@
         const state = getWitReportingState(now);
         const isOpen = state.isOpen;
         ["btn-hadir", "btn-tidak-hadir", "btn-submit-absen"].forEach(id => {
-            document.getElementById(id).disabled = !isOpen || attendanceSending;
+            document.getElementById(id).disabled = !isOpen || attendanceSending || !handleProses.ui || handleProses.ui.blocked();
         });
+        document.getElementById("jenis-kegiatan").disabled = attendanceSending;
+        document.getElementById("agenda-check").disabled = attendanceSending;
 
         const message = document.getElementById("reporting-window-message");
         message.style.display = isOpen ? "none" : "block";
@@ -404,10 +449,22 @@
         return {lokasi_koordinat: `${latitude}, ${longitude}`, alamat_fisik: address};
     }
 
+    import("./assets/attendance-status.mjs").then(({mountStatus}) => {
+        handleProses.ui = mountStatus({
+            db, auth, deadline: reportDeadline, reporting: getWitReportingState,
+            refresh: refreshReportingWindowUi, sending: () => attendanceSending
+        });
+    }).catch(() => {
+        document.getElementById("agenda-message").textContent = "Status tidak dapat dimuat. Muat ulang halaman.";
+    });
     async function handleProses(status) {
         if (attendanceSending) return;
+        const ui = handleProses.ui;
+        const ticket = ui?.ticket();
+        let retryOperation;
+        let submitted = false;
         const windowState = getAllowedWitReportingState();
-        if (!windowState) return;
+        if (!windowState || ui?.blocked()) return;
         attendanceSending = true;
         refreshReportingWindowUi();
         try {
@@ -416,48 +473,50 @@
             if (!user || user.isAnonymous || auth.currentUser?.uid !== user.uid) throw new Error("Silakan masuk kembali.");
             showLockDisplay("loading", "Memverifikasi...", "Memeriksa status laporan harian Anda...");
             const profile = await reportDeadline(attendanceProfile(user));
-            const collection = db.collection(attendanceCollections[draft.kegiatan] || "kehadiran_jemaat");
-            const daily = dailyAttendanceKeys[draft.kegiatan];
-            const submission = JSON.stringify([user.uid, draft]);
-            let report = daily ? collection.doc(`${user.uid}-${daily}-${draft.tanggal}`) : pendingAttendance.get(submission);
-            if (!report) {
-                report = collection.doc();
-                pendingAttendance.set(submission, report);
+            const {prepareAttendance, submitAttendance, AttendanceRejected} = await import("./assets/attendance-transaction.mjs");
+            if (ui && !ui.current(ticket)) return;
+            const submission = JSON.stringify([user.uid, profile, draft]);
+            let operation = pendingAttendance.get(submission);
+            if (!operation) {
+                if (!getAllowedWitReportingState(draft.tanggal)) return;
+                showLockDisplay("loading", "Melacak Lokasi...", "Sedang mengambil alamat posisi Anda...");
+                const locationData = await attendanceLocation();
+                if (ui && !ui.current(ticket)) return;
+                if (!getAllowedWitReportingState(draft.tanggal)) return;
+                operation = prepareAttendance(db, {...draft, ...profile, ...locationData, uid: user.uid});
+                pendingAttendance.set(submission, operation);
             }
-            if (daily) {
-                const existing = await reportDeadline(collection.where("uid", "==", user.uid).where("tanggal", "==", draft.tanggal)
-                    .where("kegiatan", "==", draft.kegiatan).limit(1).get({source: "server"}));
-                if (!existing.empty) {
-                    showLockDisplay("success", "Terimakasih", "Laporan untuk kegiatan ini sudah tersimpan.");
-                    return;
-                }
-            }
-            if (!getAllowedWitReportingState(draft.tanggal)) return;
-            showLockDisplay("loading", "Melacak Lokasi...", "Sedang mengambil alamat posisi Anda...");
-            const locationData = await attendanceLocation();
-            if (!getAllowedWitReportingState(draft.tanggal)) return;
-            if (auth.currentUser?.uid !== user.uid) throw new Error("Sesi berubah. Silakan masuk kembali.");
-            const payload = {
-                ...draft, ...profile, ...locationData, uid: user.uid,
-                timestamp: firebase.firestore.FieldValue.serverTimestamp()
+            const options = {
+                db, auth, user, reportingState: getWitReportingState,
+                serverTimestamp: () => firebase.firestore.FieldValue.serverTimestamp()
             };
-            const batch = db.batch();
-            batch.set(report, payload);
-            batch.set(db.collection("statistik_jemaat_pusat").doc(report.id), {...payload, type: "Umum_Entry"});
-            try {
-                await reportDeadline(batch.commit());
-            } catch (error) {
-                const saved = await reportDeadline(report.get({source: "server"})).catch(() => null);
-                if (!saved?.exists || saved.data().uid !== user.uid || auth.currentUser?.uid !== user.uid) throw error;
+            const rejectSubmission = error => {
+                if (error instanceof AttendanceRejected) error.name = "AttendanceRejected";
+                if (error instanceof AttendanceRejected || error.code === "permission-denied") {
+                    pendingAttendance.delete(submission);
+                }
+                throw error;
+            };
+            retryOperation = async () => {
+                await submitAttendance(operation, options).catch(rejectSubmission);
                 pendingAttendance.delete(submission);
+            };
+            submitted = true;
+            const saved = await reportDeadline(submitAttendance(operation, options).catch(rejectSubmission));
+            pendingAttendance.delete(submission);
+            if (ui && !ui.current(ticket)) return;
+            ui?.saved();
+            if (saved.replay) {
                 showLockDisplay("success", "Terimakasih", "Laporan untuk kegiatan ini sudah tersimpan.");
                 return;
             }
-            pendingAttendance.delete(submission);
+            const locationData = operation.fields;
             const result = status === "HADIR" ? "kehadiran" : "ketidak hadiran";
             showLockDisplay("success", "Terimakasih", `Terimakasih sudah melakukan laporan ${result}.\n\nAlamat Anda:\n${locationData.alamat_fisik}`);
         } catch (error) {
-            showLockDisplay("error", "Gagal Simpan", error.message);
+            if (ui && !ui.current(ticket)) return;
+            const message = ui ? await ui.failed(error, submitted, retryOperation) : error.message;
+            if (message && (!ui || ui.current(ticket))) showLockDisplay("error", "Gagal Simpan", message);
         } finally {
             attendanceSending = false;
             refreshReportingWindowUi();

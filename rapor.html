@@ -422,11 +422,11 @@
 
                         <strong>Ketentuan Kegiatan Rutin:</strong>
                         <ul style="margin:5px 0;padding-left:20px;">
-                            <li>Laporan Alkitab: 1 laporan per hari.</li>
-                            <li>Laporan Ibadah Raya: 1 kali setiap minggu (target 4 kali per bulan).</li>
-                            <li>Laporan Komsel: 1 kali setiap minggu (target 4 kali per bulan).</li>
+                            <li>Laporan Alkitab: maksimal 1 laporan per hari; target 7 hari per minggu, jumlah hari kalender pada bulan terpilih, dan 365/366 hari pada tahun terpilih.</li>
+                            <li>Laporan Ibadah Raya: target 1 kali per minggu, 4 kali per bulan, dan 52 kali per tahun.</li>
+                            <li>Laporan Komsel: target 1 kali per minggu, 4 kali per bulan, dan 52 kali per tahun.</li>
                             <li>Laporan Komsel Gabungan: 1 kali setiap 3 bulan.</li>
-                            <li>Laporan Doa Puasa Jemaat: 1 kali setiap minggu (target 4 kali per bulan).</li>
+                            <li>Laporan Doa Puasa Jemaat: target 1 kali per minggu, 4 kali per bulan, dan 52 kali per tahun.</li>
                         </ul>
 
                         <strong>Pertemuan Pemimpin (AD HOC):</strong>
@@ -527,13 +527,17 @@
             {
                 key: "doa",
                 label: "Laporan Doa Puasa Jemaat",
-                collection: "laporan_doa"
+                collection: "laporan_doa",
+                kegiatan: "Doa Puasa Jemaat"
             }
         ];
 
         const state = {
             user: null,
             profile: null,
+            verifiedProfileId: null,
+            verifiedHistoricalRefs: new Set(),
+            historicalProfileChecks: new Map(),
             unsubscribe: [],
             records: [],
             periods: [],
@@ -545,116 +549,210 @@
             return String(value ?? "").trim();
         }
 
-        function timestampToDate(value) {
-            if (!value) return null;
-
-            if (
-                typeof value === "object" &&
-                typeof value.toDate === "function"
-            ) {
-                return value.toDate();
+        const REPORTING_TIME_ZONE = "Asia/Jayapura";
+        const CIVIL_DAY_MS = 86400000;
+        const WIT_DATE_PARTS = new Intl.DateTimeFormat(
+            "en-US-u-ca-gregory-nu-latn",
+            {
+                timeZone: REPORTING_TIME_ZONE,
+                year: "numeric",
+                month: "2-digit",
+                day: "2-digit"
             }
+        );
 
-            if (value instanceof Date) {
-                return value;
-            }
-
-            if (typeof value === "number") {
-                const date = new Date(value);
-                return Number.isNaN(date.getTime()) ? null : date;
-            }
-
-            const date = new Date(value);
-            return Number.isNaN(date.getTime()) ? null : date;
+        function isValidGregorianDate(year, month, day) {
+            if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day) ||
+                year < 1 || month < 1 || month > 12 || day < 1) return false;
+            const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+            const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+            return day <= days[month - 1];
         }
 
-        function getRecordDate(data) {
-            const candidates = [
-                data.tanggal_str,
-                data.tanggal,
-                data.tanggal_kegiatan,
-                data.created_at,
-                data.timestamp
-            ];
+        // Date objects in the Rapor calendar are WIT civil dates encoded at UTC midnight.
+        // They are not instants; calendar operations must use UTC getters/setters only.
+        function makeCivilDate(year, month, day) {
+            if (!isValidGregorianDate(year, month, day)) return null;
+            const date = new Date(0);
+            date.setUTCHours(0, 0, 0, 0);
+            date.setUTCFullYear(year, month - 1, day);
+            return date;
+        }
 
-            for (const value of candidates) {
-                const date = timestampToDate(value);
-                if (date) return date;
+        function lastDayOfMonth(year, zeroBasedMonth) {
+            const date = new Date(0);
+            date.setUTCHours(0, 0, 0, 0);
+            date.setUTCFullYear(year, zeroBasedMonth + 1, 0);
+            return makeCivilDate(year, zeroBasedMonth + 1, date.getUTCDate());
+        }
+
+        function civilDateKey(date) {
+            return `${String(date.getUTCFullYear()).padStart(4, "0")}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
+        }
+
+        function civilMonthKey(date) {
+            return `${String(date.getUTCFullYear()).padStart(4, "0")}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+        }
+
+        function civilDateFromInstant(value) {
+            if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
+                return { status: "invalid", date: null, reason: "invalid_instant" };
+            }
+            const parts = Object.fromEntries(WIT_DATE_PARTS.formatToParts(value).map(part => [part.type, part.value]));
+            const date = makeCivilDate(Number(parts.year), Number(parts.month), Number(parts.day));
+            return date
+                ? { status: "valid", date, reason: null }
+                : { status: "invalid", date: null, reason: "invalid_wit_calendar_date" };
+        }
+
+        function parseReportingDate(value) {
+            if (value === undefined || value === null || (typeof value === "string" && !value.trim())) {
+                return { status: "missing", date: null, reason: null };
             }
 
-            return null;
+            if (value instanceof Date) return civilDateFromInstant(value);
+            if (typeof value === "number") return civilDateFromInstant(new Date(value));
+            if (typeof value === "object" && typeof value.toDate === "function") {
+                try { return civilDateFromInstant(value.toDate()); }
+                catch { return { status: "invalid", date: null, reason: "timestamp_conversion_failed" }; }
+            }
+            if (typeof value !== "string") return { status: "invalid", date: null, reason: "unsupported_date_type" };
+
+            const text = value.trim();
+            const isoDate = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+            if (isoDate) {
+                const [, y, m, d] = isoDate.map(Number);
+                const date = makeCivilDate(y, m, d);
+                return date
+                    ? { status: "valid", date, reason: null }
+                    : { status: "invalid", date: null, reason: "impossible_calendar_date" };
+            }
+
+            const dayFirst = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+            if (dayFirst) {
+                const [, day, month, year] = dayFirst.map(Number);
+                if (day <= 12 && month <= 12) return { status: "ambiguous", date: null, reason: "ambiguous_day_month_order" };
+                const date = makeCivilDate(year, month, day);
+                return date
+                    ? { status: "valid", date, reason: null }
+                    : { status: "invalid", date: null, reason: "impossible_calendar_date" };
+            }
+
+            const isoTimestamp = text.match(/^(\d{4})-(\d{2})-(\d{2})T/);
+            if (isoTimestamp) {
+                const [, y, m, d] = isoTimestamp.map(Number);
+                if (!isValidGregorianDate(y, m, d)) return { status: "invalid", date: null, reason: "impossible_calendar_date" };
+                if (!/(?:Z|[+-]\d{2}:\d{2})$/i.test(text)) {
+                    return { status: "ambiguous", date: null, reason: "timezone_missing" };
+                }
+                const instant = new Date(text);
+                return Number.isNaN(instant.getTime())
+                    ? { status: "invalid", date: null, reason: "invalid_timestamp" }
+                    : civilDateFromInstant(instant);
+            }
+
+            // Preserve parseable legacy values as reviewable ambiguity; never guess their zone/order.
+            const legacy = new Date(text);
+            return Number.isNaN(legacy.getTime())
+                ? { status: "invalid", date: null, reason: "unrecognized_date_format" }
+                : { status: "ambiguous", date: null, reason: "unsupported_or_timezone_less_format" };
+        }
+
+        function reportingEventDateFields(record) {
+            const data = record?.data || record || {};
+            if (record?.collection === "laporan_komsel_umum" && data.kegiatan === "Absen Komsel Gabungan") {
+                return ["gabungan_tanggal_pelaksanaan", "tanggal_str", "tanggal", "tanggal_kegiatan"];
+            }
+            if (record?.collection === "kehadiran_jemaat" && data.kegiatan === "Absen Extention") {
+                return ["extension_tanggal", "tanggal_kegiatan", "tanggal", "tanggal_str"];
+            }
+            if (record?.collection === "laporan_pelayanan") return ["tanggal", "tanggal_kegiatan", "tanggal_str"];
+            if (record?.collection === "laporan_bacaan") return ["tanggal_str", "tanggal"];
+            if (record?.collection === "kehadiran_jemaat" || record?.collection === "laporan_doa") {
+                return ["tanggal", "tanggal_str", "tanggal_kegiatan"];
+            }
+            return ["tanggal_str", "tanggal", "tanggal_kegiatan"];
+        }
+
+        function resolveReportingDate(record) {
+            const data = record?.data || record || {};
+            for (const field of reportingEventDateFields(record)) {
+                const value = data[field];
+                if (value === undefined || value === null || (typeof value === "string" && !value.trim())) continue;
+                return { ...parseReportingDate(value), source: "event", field };
+            }
+            for (const field of ["timestamp", "created_at"]) {
+                const value = data[field];
+                if (value === undefined || value === null || (typeof value === "string" && !value.trim())) continue;
+                return { ...parseReportingDate(value), source: "submission_fallback", field };
+            }
+            return { status: "missing", date: null, reason: null, source: null, field: null };
+        }
+
+        function getRecordDate(record) {
+            const resolved = resolveReportingDate(record);
+            return resolved.status === "valid" ? resolved.date : null;
         }
 
         function startOfDay(date) {
-            const d = new Date(date);
-            d.setHours(0, 0, 0, 0);
+            return makeCivilDate(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate());
+        }
+
+        // Existing comparisons are inclusive through 23:59:59.999 of the WIT civil day.
+        function endOfDay(date) {
+            const d = startOfDay(date);
+            d.setUTCHours(23, 59, 59, 999);
             return d;
         }
 
-        function endOfDay(date) {
-            const d = new Date(date);
-            d.setHours(23, 59, 59, 999);
+        function addCivilDays(date, days) {
+            const d = startOfDay(date);
+            d.setUTCDate(d.getUTCDate() + days);
             return d;
         }
 
         function startOfWeekMonday(date) {
             const d = startOfDay(date);
-            const day = d.getDay();
-            const offset = day === 0 ? -6 : 1 - day;
-            d.setDate(d.getDate() + offset);
+            const day = d.getUTCDay();
+            d.setUTCDate(d.getUTCDate() + (day === 0 ? -6 : 1 - day));
             return d;
         }
 
         function formatDate(date) {
-            return date.toLocaleDateString(
-                "id-ID",
-                {
-                    day: "2-digit",
-                    month: "2-digit",
-                    year: "numeric"
-                }
-            );
+            return date.toLocaleDateString("id-ID", {
+                timeZone: "UTC",
+                day: "2-digit",
+                month: "2-digit",
+                year: "numeric"
+            });
         }
 
         function formatMonth(date) {
-            return date.toLocaleDateString(
-                "id-ID",
-                {
-                    month: "long",
-                    year: "numeric"
-                }
-            );
+            return date.toLocaleDateString("id-ID", {
+                timeZone: "UTC",
+                month: "long",
+                year: "numeric"
+            });
         }
 
-        function yearOf(date) {
-            return date.getFullYear();
-        }
-
-        function periodKey(start, end) {
-            return (
-                start.toISOString().slice(0, 10) +
-                "|" +
-                end.toISOString().slice(0, 10)
-            );
+        function periodKey(start, mode) {
+            if (mode === "WEEK") return civilDateKey(start);
+            if (mode === "MONTH") return civilMonthKey(start);
+            if (mode === "YEAR") return String(start.getUTCFullYear());
+            return civilDateKey(start);
         }
 
         function buildWeekPeriods(records) {
             const periods = new Map();
 
             records.forEach(record => {
-                const date = getRecordDate(record.data);
+                const date = getRecordDate(record);
                 if (!date) return;
 
                 const start = startOfWeekMonday(date);
-                const end = endOfDay(
-                    new Date(
-                        start.getFullYear(),
-                        start.getMonth(),
-                        start.getDate() + 6
-                    )
-                );
+                const end = endOfDay(addCivilDays(start, 6));
 
-                const key = periodKey(start, end);
+                const key = periodKey(start, "WEEK");
 
                 if (!periods.has(key)) {
                     periods.set(key, {
@@ -688,26 +786,15 @@
             const periods = new Map();
 
             records.forEach(record => {
-                const date = getRecordDate(record.data);
+                const date = getRecordDate(record);
                 if (!date) return;
 
-                const start = startOfDay(
-                    new Date(
-                        date.getFullYear(),
-                        date.getMonth(),
-                        1
-                    )
-                );
+                const year = date.getUTCFullYear();
+                const month = date.getUTCMonth();
+                const start = makeCivilDate(year, month + 1, 1);
+                const end = endOfDay(lastDayOfMonth(year, month));
 
-                const end = endOfDay(
-                    new Date(
-                        date.getFullYear(),
-                        date.getMonth() + 1,
-                        0
-                    )
-                );
-
-                const key = periodKey(start, end);
+                const key = periodKey(start, "MONTH");
 
                 if (!periods.has(key)) {
                     periods.set(key, {
@@ -736,25 +823,15 @@
             const years = new Map();
 
             records.forEach(record => {
-                const date = getRecordDate(record.data);
+                const date = getRecordDate(record);
                 if (!date) return;
 
-                const year = date.getFullYear();
+                const year = date.getUTCFullYear();
                 if (!years.has(year)) {
                     years.set(year, {
                         key: String(year),
-                        start: new Date(
-                            year,
-                            0,
-                            1
-                        ),
-                        end: endOfDay(
-                            new Date(
-                                year,
-                                11,
-                                31
-                            )
-                        ),
+                        start: makeCivilDate(year, 1, 1),
+                        end: endOfDay(makeCivilDate(year, 12, 31)),
                         label: String(year),
                         description:
                             "01/01/" +
@@ -775,76 +852,42 @@
         }
 
         function buildPeriods() {
-            const now = new Date();
+            const now = civilDateFromInstant(new Date()).date;
 
             if (!state.records.length) {
                 if (state.mode === "MONTH") {
+                    const year = now.getUTCFullYear();
+                    const month = now.getUTCMonth();
+                    const start = makeCivilDate(year, month + 1, 1);
+                    const end = endOfDay(lastDayOfMonth(year, month));
                     state.periods = [
                         {
-                            key:
-                                `${now.getFullYear()}-${String(
-                                    now.getMonth() + 1
-                                ).padStart(2, "0")}`,
-                            start: new Date(
-                                now.getFullYear(),
-                                now.getMonth(),
-                                1
-                            ),
-                            end: endOfDay(
-                                new Date(
-                                    now.getFullYear(),
-                                    now.getMonth() + 1,
-                                    0
-                                )
-                            ),
-                            label: formatMonth(now),
-                            description: formatMonth(now)
+                            key: periodKey(start, "MONTH"),
+                            start,
+                            end,
+                            label: formatMonth(start),
+                            description: formatMonth(start)
                         }
                     ];
                 } else if (state.mode === "YEAR") {
+                    const year = now.getUTCFullYear();
                     state.periods = [
                         {
-                            key: String(
-                                now.getFullYear()
-                            ),
-                            start: new Date(
-                                now.getFullYear(),
-                                0,
-                                1
-                            ),
-                            end: endOfDay(
-                                new Date(
-                                    now.getFullYear(),
-                                    11,
-                                    31
-                                )
-                            ),
-                            label: String(
-                                now.getFullYear()
-                            ),
+                            key: String(year),
+                            start: makeCivilDate(year, 1, 1),
+                            end: endOfDay(makeCivilDate(year, 12, 31)),
+                            label: String(year),
                             description:
-                                `01/01/${now.getFullYear()} - ` +
-                                `31/12/${now.getFullYear()}`
+                                `01/01/${year} - 31/12/${year}`
                         }
                     ];
                 } else {
-                    const start =
-                        startOfWeekMonday(now);
-
-                    const end =
-                        endOfDay(
-                            new Date(start)
-                        );
-
-                    end.setDate(
-                        end.getDate() + 6
-                    );
+                    const start = startOfWeekMonday(now);
+                    const end = endOfDay(addCivilDays(start, 6));
 
                     state.periods = [
                         {
-                            key:
-                                start.toISOString()
-                                    .slice(0, 10),
+                            key: periodKey(start, "WEEK"),
                             start,
                             end,
                             label:
@@ -945,9 +988,32 @@
             document.getElementById(
                 "period-description"
             ).innerText =
-                period
+                (period
                     ? period.description
-                    : "Belum ada laporan pada periode yang tersedia.";
+                    : "Belum ada laporan pada periode yang tersedia.") +
+                (() => {
+                    let invalidOrAmbiguous = 0;
+                    let missing = 0;
+                    let doaNeedsReview = 0;
+                    let identityNeedsReview = 0;
+                    let statusNeedsReview = 0;
+                    const doaIndicator = INDICATORS.find(indicator => indicator.key === "doa");
+                    state.records.forEach(record => {
+                        if (record.collection === doaIndicator.collection && !matchesIndicator(record, doaIndicator)) doaNeedsReview++;
+                        if (!verifiedReportIdentity(record.data || {})) identityNeedsReview++;
+                        if (record.collection !== "laporan_bacaan" && !harmonizedAttendanceStatus(record.data || {})) statusNeedsReview++;
+                        const result = resolveReportingDate(record);
+                        if (result.status === "invalid" || result.status === "ambiguous") invalidOrAmbiguous++;
+                        else if (result.status === "missing") missing++;
+                    });
+                    const notes = [];
+                    if (invalidOrAmbiguous) notes.push(`${invalidOrAmbiguous} tanggal tidak valid/ambigu perlu ditinjau`);
+                    if (missing) notes.push(`${missing} tanggal tidak tersedia`);
+                    if (doaNeedsReview) notes.push(`${doaNeedsReview} laporan Doa Puasa perlu verifikasi jenis kegiatan; belum dihitung`);
+                    if (identityNeedsReview) notes.push(`${identityNeedsReview} laporan perlu verifikasi identitas`);
+                    if (statusNeedsReview) notes.push(`${statusNeedsReview} laporan perlu verifikasi status`);
+                    return notes.length ? ` · ${notes.join("; ")}` : "";
+                })();
         }
 
         function matchesIndicator(
@@ -955,6 +1021,8 @@
             indicator
         ) {
             const data = record.data || {};
+
+            if (indicator.kegiatan && typeof data.kegiatan !== "string") return false;
 
             if (
                 indicator.kegiatan &&
@@ -968,6 +1036,13 @@
             return true;
         }
 
+        function eligibleReport(record, indicator) {
+            const data = record.data || {};
+            return verifiedReportIdentity(data) &&
+                (indicator.key === "alkitab" || !!harmonizedAttendanceStatus(data)) &&
+                matchesIndicator(record, indicator);
+        }
+
         function recordsForIndicator(
             indicator,
             period
@@ -978,7 +1053,7 @@
                 record => {
                     const date =
                         getRecordDate(
-                            record.data
+                            record
                         );
 
                     if (!date) return false;
@@ -997,7 +1072,7 @@
                         return false;
                     }
 
-                    return matchesIndicator(
+                    return eligibleReport(
                         record,
                         indicator
                     );
@@ -1008,10 +1083,9 @@
         /*
          * MODEL TARGET RAPOR
          *
-         * Lima indikator rutin:
-         * - 4 kesempatan per bulan
-         * - 1 kesempatan per minggu
-         * - 48 kesempatan per tahun
+         * Alkitab mengikuti jumlah hari dalam periode kalender.
+         * Kegiatan rutin menggunakan target mingguan, bulanan,
+         * dan tahunan yang ditetapkan Owner.
          *
          * Pertemuan Pemimpin tidak menggunakan target tetap
          * karena bersifat AD HOC.
@@ -1020,7 +1094,7 @@
          * TARGET RUTIN RAPOR
          *
          * Baseline:
-         * Alkitab           = 30 kesempatan / bulan
+         * Alkitab           = jumlah hari kalender / bulan
          * Ibadah Raya       = 4 kesempatan / bulan
          * Komsel            = 4 kesempatan / bulan
          * Komsel Gabungan   = 1 kesempatan / bulan
@@ -1031,16 +1105,17 @@
          */
       const RAPOR_TARGETS = {
     alkitab: {
-        MONTH: 30,
-        YEAR: 365
+        WEEK: 7
     },
 
     ibadah: {
+        WEEK: 1,
         MONTH: 4,
         YEAR: 52
     },
 
     komsel: {
+        WEEK: 1,
         MONTH: 4,
         YEAR: 52
     },
@@ -1056,34 +1131,40 @@
     },
 
     doa: {
+        WEEK: 1,
         MONTH: 4,
         YEAR: 52
     }
 };
 
-        function isSuccessfulReport(
-            record,
-            indicator
-        ) {
-            const data =
-                record.data || {};
-
-            const status =
-                String(
-                    data.status ||
-                    data.status_doa ||
-                    ""
-                )
-                    .trim()
-                    .toUpperCase();
-
-            if (
-                indicator.key === "alkitab"
-            ) {
-                return true;
+        function harmonizedAttendanceStatus(data) {
+            const values = [];
+            for (const value of [data.status, data.Status, data.status_doa]) {
+                if (value == null || (typeof value === "string" && !value.trim())) continue;
+                if (typeof value !== "string") return "";
+                const status = value.trim().toUpperCase();
+                if (status !== "HADIR" && status !== "TIDAK HADIR") return "";
+                values.push(status);
             }
+            return values.length && values.every(value => value === values[0]) ? values[0] : "";
+        }
 
-            return status === "HADIR";
+        function validRaporIdentity(value) {
+            return typeof value === "string" && value === value.trim() &&
+                /^[^/]{1,128}$/u.test(value) && value !== "." && value !== "..";
+        }
+
+        function verifiedReportIdentity(data) {
+            const uid = state.user?.uid;
+            if (!validRaporIdentity(data.uid) || data.uid !== uid) return false;
+            if (data.profile_id === undefined) return true;
+            return validRaporIdentity(data.profile_id) &&
+                (data.profile_id === state.verifiedProfileId || !!state.verifiedHistoricalRefs?.has(data.profile_id));
+        }
+
+        function isSuccessfulReport(record, indicator) {
+            const data = record.data || {};
+            return indicator.key === "alkitab" || harmonizedAttendanceStatus(data) === "HADIR";
         }
 
       function calculatePercentage(
@@ -1099,7 +1180,7 @@
         records.filter(
             record =>
                 record.collection === indicator.collection &&
-                matchesIndicator(record, indicator)
+                eligibleReport(record, indicator)
         );
 
     const mode =
@@ -1123,7 +1204,7 @@
                 record => {
                     const date =
                         getRecordDate(
-                            record.data || {}
+                            record
                         );
 
                     if (!date) {
@@ -1147,7 +1228,7 @@
             record => {
                 const date =
                     getRecordDate(
-                        record.data || {}
+                        record
                     );
 
                 if (!date) {
@@ -1167,7 +1248,7 @@
                 );
                 const eventKey = eventId
                     ? `event:${eventId}`
-                    : `date:${date.toISOString().slice(0, 10)}`;
+                    : `date:${civilDateKey(date)}`;
 
                 eventKeys.add(eventKey);
 
@@ -1236,42 +1317,14 @@
     if (
         mode === "MONTH"
     ) {
-        calculationStart =
-            new Date(
-                period.end.getFullYear(),
-                period.end.getMonth(),
-                1,
-                0,
-                0,
-                0,
-                0
-            );
-
-        calculationEnd =
-            new Date(
-                period.end.getFullYear(),
-                period.end.getMonth() + 1,
-                0,
-                23,
-                59,
-                59,
-                999
-            );
+        calculationStart = makeCivilDate(period.end.getUTCFullYear(), period.end.getUTCMonth() + 1, 1);
+        calculationEnd = endOfDay(lastDayOfMonth(period.end.getUTCFullYear(), period.end.getUTCMonth()));
     }
 
     if (
         mode === "YEAR"
     ) {
-        calculationStart =
-            new Date(
-                period.end.getFullYear(),
-                0,
-                1,
-                0,
-                0,
-                0,
-                0
-            );
+        calculationStart = makeCivilDate(period.end.getUTCFullYear(), 1, 1);
     }
 
     /*
@@ -1285,32 +1338,12 @@
         ) {
             const quarter =
                 Math.floor(
-                    period.end.getMonth() / 3
+                    period.end.getUTCMonth() / 3
                 );
 
-            calculationStart =
-                new Date(
-                    period.end.getFullYear(),
-                    quarter * 3,
-                    1,
-                    0,
-                    0,
-                    0,
-                    0
-                );
+            calculationStart = makeCivilDate(period.end.getUTCFullYear(), quarter * 3 + 1, 1);
 
-            calculationEnd =
-                mode === "MONTH"
-                    ? new Date(
-                        period.end.getFullYear(),
-                        quarter * 3 + 3,
-                        0,
-                        23,
-                        59,
-                        59,
-                        999
-                    )
-                    : period.end;
+            calculationEnd = endOfDay(period.end);
         }
     }
 
@@ -1325,10 +1358,13 @@
     if (
         indicator.key === "alkitab"
     ) {
-        target =
-            mode === "YEAR"
-                ? RAPOR_TARGETS.alkitab.YEAR
-                : RAPOR_TARGETS.alkitab.MONTH;
+        const periodYear = period.end.getUTCFullYear();
+        const periodMonth = period.end.getUTCMonth();
+        target = mode === "WEEK"
+            ? RAPOR_TARGETS.alkitab.WEEK
+            : mode === "YEAR"
+                ? (Date.UTC(periodYear + 1, 0, 1) - Date.UTC(periodYear, 0, 1)) / 86400000
+                : lastDayOfMonth(periodYear, periodMonth).getUTCDate();
     }
 
     else if (
@@ -1337,7 +1373,9 @@
         target =
             mode === "YEAR"
                 ? RAPOR_TARGETS.ibadah.YEAR
-                : RAPOR_TARGETS.ibadah.MONTH;
+                : mode === "WEEK"
+                    ? RAPOR_TARGETS.ibadah.WEEK
+                    : RAPOR_TARGETS.ibadah.MONTH;
     }
 
     else if (
@@ -1346,7 +1384,9 @@
         target =
             mode === "YEAR"
                 ? RAPOR_TARGETS.komsel.YEAR
-                : RAPOR_TARGETS.komsel.MONTH;
+                : mode === "WEEK"
+                    ? RAPOR_TARGETS.komsel.WEEK
+                    : RAPOR_TARGETS.komsel.MONTH;
     }
 
     else if (
@@ -1364,7 +1404,9 @@
         target =
             mode === "YEAR"
                 ? RAPOR_TARGETS.doa.YEAR
-                : RAPOR_TARGETS.doa.MONTH;
+                : mode === "WEEK"
+                    ? RAPOR_TARGETS.doa.WEEK
+                    : RAPOR_TARGETS.doa.MONTH;
     }
 
     if (
@@ -1386,7 +1428,7 @@
             record => {
                 const date =
                     getRecordDate(
-                        record.data || {}
+                        record
                     );
 
                 if (!date) {
@@ -1429,16 +1471,14 @@
 
             const date =
                 getRecordDate(
-                    data
+                    record
                 );
 
             if (!date) {
                 return;
             }
 
-            const dateKey =
-                date.toISOString()
-                    .slice(0, 10);
+            const dateKey = civilDateKey(date);
 
             let key =
                 dateKey;
@@ -1473,10 +1513,7 @@
                 "gabungan"
             ) {
                 key =
-                    String(
-                        data.gabungan_tanggal_pelaksanaan ||
-                        dateKey
-                    ) +
+                    dateKey +
                     "|" +
                     String(
                         data.gabungan_nama_komsel ||
@@ -1745,75 +1782,37 @@ const pointsText =
                 const previousStart =
                     new Date(start);
 
-                previousStart.setDate(
-                    previousStart.getDate() - 7
-                );
+                previousStart.setUTCDate(previousStart.getUTCDate() - 7);
 
                 const previousEnd =
                     new Date(end);
 
-                previousEnd.setDate(
-                    previousEnd.getDate() - 7
-                );
+                previousEnd.setUTCDate(previousEnd.getUTCDate() - 7);
 
                 return {
                     key:
-                        periodKey(
-                            previousStart,
-                            previousEnd
-                        ),
+                        periodKey(previousStart, "WEEK"),
                     start: previousStart,
                     end: previousEnd
                 };
             }
 
             if (mode === "MONTH") {
-                const previousYear =
-                    start.getMonth() === 0
-                        ? start.getFullYear() - 1
-                        : start.getFullYear();
-
-                const previousMonth =
-                    start.getMonth() === 0
-                        ? 11
-                        : start.getMonth() - 1;
-
-                const previousStart =
-                    new Date(
-                        previousYear,
-                        previousMonth,
-                        1,
-                        0,
-                        0,
-                        0,
-                        0
-                    );
-
-                const previousEnd =
-                    new Date(
-                        previousYear,
-                        previousMonth + 1,
-                        0,
-                        23,
-                        59,
-                        59,
-                        999
-                    );
+                const previousMonthDate = makeCivilDate(start.getUTCFullYear(), start.getUTCMonth() + 1, 1);
+                previousMonthDate.setUTCMonth(previousMonthDate.getUTCMonth() - 1);
+                const previousStart = startOfDay(previousMonthDate);
+                const previousEnd = endOfDay(lastDayOfMonth(previousStart.getUTCFullYear(), previousStart.getUTCMonth()));
 
                 return {
                     key:
-                        periodKey(
-                            previousStart,
-                            previousEnd
-                        ),
+                        periodKey(previousStart, "MONTH"),
                     start: previousStart,
                     end: previousEnd
                 };
             }
 
             if (mode === "YEAR") {
-                const previousYear =
-                    start.getFullYear() - 1;
+                const previousYear = start.getUTCFullYear() - 1;
 
                 return {
                     key:
@@ -1821,25 +1820,9 @@ const pointsText =
                             previousYear
                         ),
                     start:
-                        new Date(
-                            previousYear,
-                            0,
-                            1,
-                            0,
-                            0,
-                            0,
-                            0
-                        ),
+                        makeCivilDate(previousYear, 1, 1),
                     end:
-                        new Date(
-                            previousYear,
-                            11,
-                            31,
-                            23,
-                            59,
-                            59,
-                            999
-                        )
+                        endOfDay(makeCivilDate(previousYear, 12, 31))
                 };
             }
 
@@ -2537,8 +2520,38 @@ const pointsText =
             return records;
         }
 
+        // Resolve only explicit historical references, once per authenticated session.
+        // A rejected or unreadable reference is kept for review, not reassigned.
+        async function verifyHistoricalReportReferences(user, profiles, records) {
+            const uid = user?.uid;
+            const checks = state.historicalProfileChecks;
+            const verified = state.verifiedHistoricalRefs;
+            const current = () => !!uid && !user.isAnonymous && state.user === user &&
+                auth.currentUser?.uid === uid && state.historicalProfileChecks === checks &&
+                state.verifiedHistoricalRefs === verified && !!state.verifiedProfileId;
+            if (!current()) return;
+            const refs = new Set(records.map(record => record.data || {})
+                .filter(data => data.uid === uid && validRaporIdentity(data.profile_id) &&
+                    data.profile_id !== state.verifiedProfileId).map(data => data.profile_id));
+            for (const ref of refs) {
+                if (!checks.has(ref)) {
+                    checks.set(ref, Promise.resolve().then(async () => {
+                        if (!current()) return;
+                        try {
+                            const snap = await profiles.doc(ref).get({source: "server"});
+                            if (current() && snap.exists && snap.id === ref && snap.data()?.uid === uid) {
+                                verified.add(ref);
+                            }
+                        } catch (_) { /* Unverified; review notice remains visible. */ }
+                    }));
+                }
+            }
+            await Promise.all([...refs].map(ref => checks.get(ref)));
+        }
+
         function loadReportsRealtime() {
             clearListeners();
+            const reportUser = state.user;
 
             const snapshots = {};
             let statisticsSnapshot =
@@ -2556,6 +2569,7 @@ const pointsText =
                     collection,
                     snapshot
                 ) => {
+                    if (state.user !== reportUser || auth.currentUser?.uid !== reportUser?.uid) return;
                     snapshots[
                         collection
                     ] = snapshot;
@@ -2579,6 +2593,10 @@ const pointsText =
                     }
 
                     renderRapor();
+                    verifyHistoricalReportReferences(reportUser, db.collection("users"), state.records)
+                        .then(() => {
+                            if (state.user === reportUser && auth.currentUser?.uid === reportUser?.uid) renderRapor();
+                        });
                 };
 
             requiredCollections.forEach(
@@ -2631,22 +2649,39 @@ const pointsText =
                 statisticsUnsubscribe
             );
         }
-        async function loadProfile() {
-            const snap =
-                await db.collection(
-                    "users"
-                )
-                    .doc(state.user.uid)
-                    .get();
-
+        // R4: only authenticated UID can establish profile ownership.
+        async function resolveOwnRaporProfile(user, profiles) {
+            const uid = user?.uid;
+            const assertSession = () => {
+                if (!uid || user.isAnonymous || auth.currentUser?.uid !== uid || state.user?.uid !== uid) {
+                    throw new Error("PROFILE_SESSION_CHANGED");
+                }
+            };
+            assertSession();
+            let snap = await profiles.doc(uid).get({source: "server"});
+            assertSession();
             if (!snap.exists) {
-                throw new Error(
-                    "PROFILE_NOT_FOUND"
-                );
+                const linked = await profiles.where("uid", "==", uid).limit(2).get({source: "server"});
+                assertSession();
+                if (linked.size !== 1) throw new Error("PROFILE_NOT_UNIQUE");
+                snap = linked.docs[0];
             }
+            const data = snap.data() || {};
+            const owner = data.uid;
+            const directLegacy = snap.id === uid && (owner === undefined || owner === "");
+            if (!snap.exists || !(owner === uid || directLegacy)) {
+                throw new Error("PROFILE_OWNER_CONFLICT");
+            }
+            if (data.status_akun !== "Aktif") throw new Error("PROFILE_NOT_ACTIVE");
+            return { data, id: snap.id };
+        }
 
-            state.profile =
-                snap.data() || {};
+        async function loadProfile() {
+            const user = state.user;
+            const profile = await resolveOwnRaporProfile(user, db.collection("users"));
+            if (auth.currentUser?.uid !== user.uid || state.user !== user) throw new Error("PROFILE_SESSION_CHANGED");
+            state.profile = profile.data;
+            state.verifiedProfileId = profile.id;
 
             document.getElementById(
                 "display-nama"
@@ -2660,7 +2695,6 @@ const pointsText =
                 "display-nij"
             ).innerText =
                 state.profile.nij ||
-                state.profile.no_komsel ||
                 "-";
 
             document.getElementById(
@@ -2668,7 +2702,7 @@ const pointsText =
             ).innerText =
                 state.profile.wilayah_jemaat ||
                 state.profile.wilayah ||
-                "Papua";
+                "-";
 
             document.getElementById(
                 "display-komsel-info"
@@ -2703,9 +2737,13 @@ const pointsText =
 
         async function initializeRapor(user) {
             state.user = user;
+            state.verifiedProfileId = null;
+            state.verifiedHistoricalRefs = new Set();
+            state.historicalProfileChecks = new Map();
 
             try {
                 await loadProfile();
+                if (auth.currentUser?.uid !== user.uid || state.user !== user) return;
 
                 loadReportsRealtime();
             } catch (error) {
