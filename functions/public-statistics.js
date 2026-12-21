@@ -7,7 +7,6 @@ const SOURCE_COLLECTIONS = {
 
 const REPORT_FIELDS = [
     "uid",
-    "profile_id",
     "kegiatan",
     "status",
     "Status",
@@ -27,7 +26,6 @@ const REPORT_FIELDS = [
 ];
 
 const PROFILE_FIELDS = [
-    "uid",
     "wilayah",
     "Wilayah",
     "lokasi_berjemaat",
@@ -181,7 +179,7 @@ function getRecordScopes(indicator, data, profile) {
 }
 
 function getActivityIndicator(collectionName, data) {
-    const activity = typeof data.kegiatan === "string" ? data.kegiatan.trim() : "";
+    const activity = String(data.kegiatan || "").trim();
 
     if (
         collectionName === SOURCE_COLLECTIONS.ibadah &&
@@ -205,42 +203,22 @@ function getActivityIndicator(collectionName, data) {
     return "";
 }
 
-// Optional aggregate-only review counters; never return record identities publicly.
-function markReview(review, reason) {
-    if (review) review[reason] = (review[reason] || 0) + 1;
-}
-
-function validUid(uid) {
-    return typeof uid === "string" && uid === uid.trim() && /^[^/]{1,128}$/u.test(uid) && uid !== "." && uid !== "..";
-}
-
-function isValidReport(indicator, data, review) {
+function isValidReport(indicator, data) {
     if (indicator === ACTIVITY_INDICATORS.alkitab) return true;
 
-    const fields = [data.status, data.Status, data.status_doa];
-    const statuses = [];
-    for (const value of fields) {
-        if (value == null || (typeof value === "string" && !value.trim())) continue;
-        if (typeof value !== "string") {
-            markReview(review, "invalidStatus");
-            return false;
-        }
-        const status = value.trim().toUpperCase();
-        if (status !== "HADIR" && status !== "TIDAK HADIR") {
-            markReview(review, "invalidStatus");
-            return false;
-        }
-        statuses.push(status);
+    const status = String(data.status || data.Status || "")
+        .trim()
+        .toUpperCase();
+
+    if (indicator === ACTIVITY_INDICATORS.doa) {
+        const doaStatus = String(data.status_doa || "")
+            .trim()
+            .toUpperCase();
+        return (doaStatus || status) === "HADIR" &&
+            (!doaStatus || !status || doaStatus === status);
     }
-    if (!statuses.length) {
-        markReview(review, "missingStatus");
-        return false;
-    }
-    if (statuses.some(status => status !== statuses[0])) {
-        markReview(review, "conflictingStatus");
-        return false;
-    }
-    return statuses[0] === "HADIR";
+
+    return status === "HADIR";
 }
 
 function increment(counts, period, indicator, scope) {
@@ -250,13 +228,14 @@ function increment(counts, period, indicator, scope) {
     counts.set(id, row);
 }
 
-function aggregateRecord(counts, indicator, data, profile, seenReports, review) {
-    if (!isValidReport(indicator, data, review)) return;
+function aggregateRecord(counts, indicator, data, profile, seenReports) {
+    if (!isValidReport(indicator, data)) return;
 
     const date = reportDate(data, indicator);
     if (!date) return;
 
-    const uid = data.uid;
+    const uid = String(data.uid || "").trim();
+    if (!uid) return;
 
     const eventIdentity = indicator === ACTIVITY_INDICATORS.gabungan
         ? `${normalize(data.gabungan_nama_komsel)}|${normalize(data.gabungan_lokasi)}`
@@ -292,7 +271,7 @@ function aggregateBlood(counts, profile, profileScope) {
     scopes.forEach(scope => increment(counts, "ALL", indicator, scope));
 }
 
-function buildAggregateRows(sourceRecords, profiles, review) {
+function buildAggregateRows(sourceRecords, profiles) {
     const counts = new Map();
     const seenReports = new Set();
     const profileByUid = profiles || new Map();
@@ -301,25 +280,9 @@ function buildAggregateRows(sourceRecords, profiles, review) {
         (records || []).forEach(record => {
             const data = record.data || {};
             const indicator = getActivityIndicator(collectionName, data);
-            if (!indicator) {
-                if (collectionName === SOURCE_COLLECTIONS.doa) markReview(review, "unverifiedDoaActivity");
-                return;
-            }
-            if (!validUid(data.uid)) {
-                markReview(review, "invalidUid");
-                return;
-            }
-            const ref = data.profile_id;
-            if (ref !== undefined) {
-                const linked = validUid(ref) && profileByUid.get(ref);
-                if (!linked || !(linked.uid === data.uid ||
-                    (ref === data.uid && (linked.uid === undefined || linked.uid === "")))) {
-                    markReview(review, "unverifiedProfileReference");
-                    return;
-                }
-            }
-            const profile = ref === undefined ? profileByUid.get(data.uid) : profileByUid.get(ref);
-            aggregateRecord(counts, indicator, data, profile, seenReports, review);
+            if (!indicator) return;
+            const profile = data.uid ? profileByUid.get(String(data.uid)) : null;
+            aggregateRecord(counts, indicator, data, profile, seenReports);
         });
     });
 
@@ -338,7 +301,7 @@ async function readRecords(db, collectionName) {
     return snapshot.docs.map(doc => ({ data: doc.data() || {} }));
 }
 
-async function buildPublicStatistics(db, review) {
+async function buildPublicStatistics(db) {
     const collectionNames = Object.values(SOURCE_COLLECTIONS);
     const [sourceSnapshots, userSnapshot] = await Promise.all([
         Promise.all(collectionNames.map(name => readRecords(db, name))),
@@ -355,7 +318,7 @@ async function buildPublicStatistics(db, review) {
         profiles.set(doc.id, doc.data() || {});
     });
 
-    const counts = buildAggregateRows(sourceRecords, profiles, review);
+    const counts = buildAggregateRows(sourceRecords, profiles);
     return [...counts.values()].map(row => ({
         period: row.period,
         indicator: row.indicator,
