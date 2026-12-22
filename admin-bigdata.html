@@ -325,14 +325,16 @@
         </div>
     </div>
 
-    <section class="bd-panels"><article class="bd-panel"><div class="chart-title">PARTISIPASI JEMAAT AKTIF</div><div class="bd-metrics"><div>Total aktif<strong id="bdActive">Belum tersedia</strong></div><div>Berpartisipasi<strong id="bdPresent">Belum tersedia</strong></div><div>Belum berpartisipasi<strong id="bdAbsent">Belum tersedia</strong></div><div>Participation rate<strong id="bdRate">Belum tersedia</strong></div></div><div class="chart-title" style="margin-top:18px">PARTISIPASI PER WILAYAH</div><div id="bdRegions" class="bd-region">Belum ada data partisipasi.</div></article><article class="bd-panel"><div class="chart-title">LIVE ACTIVITY <small style="color:#8ba1ba">Laporan terbaru</small></div><div id="bdActivity" class="bd-activity">Belum ada data pada periode ini.</div></article></section>
+    <section class="bd-panels"><article class="bd-panel"><div class="chart-title">PARTISIPASI JEMAAT AKTIF</div><div class="bd-metrics"><div>Total aktif<strong id="bdActive">Belum tersedia</strong></div><div>Berpartisipasi<strong id="bdPresent">Belum tersedia</strong></div><div>Belum berpartisipasi<strong id="bdAbsent">Belum tersedia</strong></div><div>Participation rate<strong id="bdRate">Belum tersedia</strong></div></div><div class="chart-title" style="margin-top:18px">PARTISIPASI PER WILAYAH</div><div id="bdIdentityReview" role="status"></div><div id="bdRegions" class="bd-region">Belum ada data partisipasi.</div></article><article class="bd-panel"><div class="chart-title">LIVE ACTIVITY <small style="color:#8ba1ba">Laporan terbaru</small></div><div id="bdActivity" class="bd-activity">Belum ada data pada periode ini.</div></article></section>
     <div id="aiInsightSection" style="background:white; padding:22px; border-radius:20px; box-shadow:0 10px 30px rgba(0,0,0,0.05); margin-bottom:24px;">
         <div class="chart-title" style="text-align:left; margin-bottom:12px;">Insight & Saran Otomatis</div>
         <div id="aiInsightContent" style="font-size:13px; line-height:1.7; color:#444;">Memuat analisis...</div>
     </div>
 
     <div class="data-section">
-        <div class="bd-table-controls"><input id="bdSearch" type="search" placeholder="Cari nama atau data..." aria-label="Cari pada tabel" oninput="filterBigDataRows()"><select id="bdActivityFilter" aria-label="Filter kegiatan" onchange="handleRealtimeActivityFilter()"><option value="">Pilih kegiatan / tab</option></select><select id="bdStatus" aria-label="Filter status" onchange="filterBigDataRows()"><option value="">Semua status</option><option value="HADIR">Hadir</option><option value="TIDAK HADIR">Tidak hadir</option></select><select id="bdPageSize" aria-label="Jumlah baris" onchange="filterBigDataRows()"><option value="10">10 baris</option><option value="25" selected>25 baris</option><option value="50">50 baris</option><option value="all">Semua baris</option></select><span id="bdRowCount">Menunggu data tabel</span></div>
+        <div class="bd-table-controls"><input id="bdSearch" type="search" placeholder="Cari nama atau data..." aria-label="Cari pada tabel" oninput="filterBigDataRows()"><select id="bdActivityFilter" aria-label="Filter kegiatan" onchange="handleRealtimeActivityFilter()"><option value="">Pilih kegiatan / tab</option></select><select id="bdStatus" aria-label="Filter status" onchange="filterBigDataRows()"><option value="">Semua status</option><option value="HADIR">Hadir</option><option value="TIDAK HADIR">Tidak hadir</option><option value="PERLU VERIFIKASI">Perlu verifikasi</option></select><select id="bdPageSize" aria-label="Jumlah baris" onchange="filterBigDataRows()"><option value="10">10 baris</option><option value="25" selected>25 baris</option><option value="50">50 baris</option><option value="all">Semua baris</option></select><span id="bdRowCount">Menunggu data tabel</span></div>
+        <p id="bdAttendanceReview" role="status" hidden style="color:inherit;font-size:.85rem"></p>
+        <p id="bdDateReview" role="status" hidden style="color:inherit;font-size:.85rem"></p>
         <div class="chart-title" id="table-title" style="text-align: left;">Memuat...</div>
         <div class="table-wrapper">
             <table id="mainTable">
@@ -387,13 +389,6 @@
     let activeMembersCache = null;
     let activeMembersPromise = null;
 
-    function normalizeLocationValue(value) {
-        return String(value || "")
-            .trim()
-            .toLowerCase()
-            .replace(/[^a-z0-9]/g, "");
-    }
-
     function loadActiveMembers() {
         if (activeMembersCache) {
             return Promise.resolve(
@@ -417,8 +412,8 @@
                     activeMembersCache =
                         snapshot.docs.map(
                             doc => ({
-                                id: doc.id,
-                                ...doc.data()
+                                ...doc.data(),
+                                id: doc.id
                             })
                         );
 
@@ -438,77 +433,158 @@
         return activeMembersPromise;
     }
 
-    function getActivePopulation(
-        members,
-        cfg
-    ) {
-        if (!cfg?.wilayah) {
-            return members.length;
-        }
-
-        const target =
-            normalizeLocationValue(
-                cfg.wilayah
-            );
-
-        return members.filter(
-            member => {
-                const wilayah =
-                    member.wilayah ||
-                    member.lokasi_berjemaat ||
-                    member.jemaat ||
-                    "";
-
-                return (
-                    normalizeLocationValue(
-                        wilayah
-                    ) === target
-                );
-            }
-        ).length;
+    // Only users.uid and the writer's profile_id (actual users document ID)
+    // can link reports. A legacy ID alone does not prove an Auth UID here.
+    function validIdentityKey(value) {
+        return typeof value === "string" && value === value.trim() &&
+            /^[^/]{1,128}$/u.test(value) && value !== "." && value !== "..";
     }
 
-    function getUniquePresentCount(
-        snapshot
-    ) {
-        const uniqueMembers =
-            new Set();
+    function membershipValue(...fields) {
+        return fields.find(v => typeof v === "string" && v.trim() && v.trim() !== "-")?.trim() || "";
+    }
 
-        snapshot.forEach(doc => {
-            const data =
-                doc.data() || {};
-
-            const status =
-                String(
-                    data.status ||
-                    data.status_doa ||
-                    "HADIR"
-                )
-                    .trim()
-                    .toUpperCase();
-
-            if (status !== "HADIR") {
-                return;
+    function indexActiveProfiles(members) {
+        const groups = new Map(), refs = new Map(), nijOwners = new Map();
+        const verified = new Map(), blocked = new Map();
+        const review = { incomplete: 0, ambiguous: 0, conflict: 0, duplicate: 0, noRegion: 0, noJc: 0 };
+        for (const member of members) {
+            if (member.status_akun !== "Aktif") continue;
+            const { id, uid } = member;
+            if (validIdentityKey(id)) {
+                if (!refs.has(id)) refs.set(id, []);
+                refs.get(id).push(member);
             }
-
-            const identity =
-                data.uid ||
-                data.email_normalized ||
-                data.email ||
-                data.nama ||
-                data.Nama ||
-                doc.id;
-
-            if (identity) {
-                uniqueMembers.add(
-                    String(identity)
-                        .trim()
-                        .toLowerCase()
-                );
+            if (!validIdentityKey(uid) || !validIdentityKey(id)) {
+                review.incomplete++;
+                if (validIdentityKey(uid)) blocked.set(uid, "incomplete");
+                continue;
             }
+            if (!groups.has(uid)) groups.set(uid, []);
+            groups.get(uid).push(member);
+            const nij = membershipValue(member.nij);
+            if (nij) {
+                if (!nijOwners.has(nij)) nijOwners.set(nij, new Set());
+                nijOwners.get(nij).add(uid);
+            }
+        }
+        for (const [uid, docs] of groups) {
+            const regions = new Set(), groupsJC = new Set(), numbers = new Set();
+            let ambiguous = false, conflict = false;
+            for (const m of docs) {
+                const region = membershipValue(m.wilayah, m.wilayah_jemaat, m.lokasi_berjemaat, m.jemaat);
+                const jc = membershipValue(m.komsel, m.jc, m.JC, m.nama_komsel, m.nama_jc, m.lokasi_komsel);
+                const nij = membershipValue(m.nij);
+                if (region) regions.add(region);
+                if (jc) groupsJC.add(jc);
+                if (nij) numbers.add(nij);
+                if (refs.get(m.id).length !== 1) ambiguous = true;
+                if ((m.id !== uid && groups.has(m.id)) || nijOwners.get(nij)?.size > 1) conflict = true;
+            }
+            if (refs.get(uid)?.some(m => m.uid !== uid)) conflict = true;
+            // Multiple linked profiles without a direct anchor need corroboration.
+            if (docs.length > 1 && !docs.some(m => m.id === uid) &&
+                !docs.every(m => membershipValue(m.nij))) ambiguous = true;
+            if (conflict || numbers.size > 1 || regions.size > 1 || groupsJC.size > 1) blocked.set(uid, "conflict");
+            else if (ambiguous) blocked.set(uid, "ambiguous");
+            if (blocked.has(uid)) {
+                review[blocked.get(uid)] += docs.length;
+                continue;
+            }
+            const region = [...regions][0] || "", jc = [...groupsJC][0] || "";
+            review.duplicate += docs.length - 1;
+            if (!region) review.noRegion++;
+            if (!jc) review.noJc++;
+            verified.set(uid, { uid, region, jc });
+        }
+        return { verified, refs, blocked, review };
+    }
+
+    function resolveReportIdentity(data, index) {
+        const ref = data.profile_id;
+        let uid = data.uid;
+        if (uid !== undefined && !validIdentityKey(uid)) return { issue: "incomplete" };
+        if (ref !== undefined) {
+            if (!validIdentityKey(ref)) return { issue: "incomplete" };
+            const matches = index.refs.get(ref);
+            if (!matches) return { issue: "unknown" };
+            if (matches.length !== 1) return { issue: "ambiguous" };
+            const owner = matches[0].uid;
+            if (!validIdentityKey(owner)) return { issue: "incomplete" };
+            if (uid !== undefined && uid !== owner) return { issue: "conflict" };
+            uid = owner;
+        }
+        if (!uid) return { issue: "incomplete" };
+        if (!index.verified.has(uid)) return { issue: index.blocked.get(uid) || "unknown" };
+        return { uid };
+    }
+
+    // Attendance classification only; no change to stored records.
+    function isAttendanceCollection(name) {
+        return ["kehadiran_jemaat", "laporan_komsel_umum", "laporan_doa"].includes(name);
+    }
+    function matchesBigDataActivity(data, activity) {
+        if (!activity) return true;
+        if (activity === "Doa Puasa Jemaat") return typeof data.kegiatan === "string" && data.kegiatan.trim() === activity;
+        return data.kegiatan === activity;
+    }
+    function harmonizedAttendanceStatus(data) {
+        const values = [];
+        for (const value of [data.status, data.Status, data.status_doa]) {
+            if (value == null || (typeof value === "string" && !value.trim())) continue;
+            if (typeof value !== "string") return "";
+            const status = value.trim().toUpperCase();
+            if (status !== "HADIR" && status !== "TIDAK HADIR") return "";
+            values.push(status);
+        }
+        return values.length && values.every(value => value === values[0]) ? values[0] : "";
+    }
+    function attendanceStatus(data) {
+        return harmonizedAttendanceStatus(data) || "PERLU VERIFIKASI";
+    }
+    function bigDataStatus(data, collection) {
+        return isAttendanceCollection(collection) ? attendanceStatus(data)
+            : String(data.status || data.status_doa || "HADIR").trim().toUpperCase();
+    }
+
+    function membershipParticipation(members, snapshot, cfg, regionFilter, jcFilter) {
+        const index = indexActiveProfiles(members);
+        const eligible = new Set(), present = new Set(), regions = new Map();
+        const issues = { incomplete: 0, ambiguous: 0, conflict: 0, unknown: 0 };
+        for (const { uid, region, jc } of index.verified.values()) {
+            if (cfg?.wilayah && region !== cfg.wilayah) continue;
+            if (regionFilter && region !== regionFilter) continue;
+            if (jcFilter && jc !== jcFilter) continue;
+            eligible.add(uid);
+            if (region) {
+                if (!regions.has(region)) regions.set(region, { label: region, total: 0, present: new Set() });
+                regions.get(region).total++;
+            }
+        }
+        const reports = snapshot.map(doc => {
+            const data = typeof doc.data === "function" ? doc.data() || {} : doc;
+            const { uid, issue } = resolveReportIdentity(data, index);
+            const status = bigDataStatus(data, cfg?.col || cfg?.collection || "kehadiran_jemaat");
+            if (issue) issues[issue]++;
+            else if (status === "HADIR" && eligible.has(uid)) {
+                present.add(uid);
+                regions.get(index.verified.get(uid).region)?.present.add(uid);
+            }
+            return { data, uid, status };
         });
+        return { eligible, present, regions, reports, issues, review: index.review };
+    }
 
-        return uniqueMembers.size;
+    function showIdentityReview(stats) {
+        const notice = document.getElementById("bdIdentityReview");
+        if (!notice) return;
+        const p = stats.review, r = stats.issues;
+        const total = v => v.incomplete + v.ambiguous + v.conflict;
+        notice.textContent = `Profil aktif seluruh wilayah untuk ditinjau: ${total(p)} dokumen ` +
+            `(tidak lengkap ${p.incomplete}, ambigu ${p.ambiguous}, konflik ${p.conflict}). ` +
+            `Duplikat terverifikasi: ${p.duplicate}. Anggota tanpa wilayah: ${p.noRegion}, tanpa JC: ${p.noJc}. ` +
+            `Laporan tersaring untuk ditinjau: ${total(r) + r.unknown} ` +
+            `(tidak lengkap ${r.incomplete}, ambigu ${r.ambiguous}, konflik ${r.conflict}, di luar profil aktif ${r.unknown}).`;
     }
 
     const menuConfig = {
@@ -519,7 +595,7 @@
         ibadah_arso2: { title: 'Ibadah Arso 2', col: 'kehadiran_jemaat', wilayah: 'Arso 2', fields: ['Nama', 'Wilayah', 'Tanggal', 'Status', 'Keterangan'] },
         komsel: { title: 'Komsel Reguler', col: 'laporan_komsel_umum', kegiatan: 'Absen Komsel Reguler', fields: ['Nama', 'Tanggal', 'Status', 'Keterangan', 'Lokasi GPS'] },
         komsel_gabungan: { title: 'Komsel Gabungan', col: 'laporan_komsel_umum', kegiatan: 'Absen Komsel Gabungan', fields: ['Nama', 'Komsel', 'Tanggal', 'Status', 'Lokasi'] },
-        absen_kd: { title: 'Kingdom Discipleship', col: 'kehadiran_kd', fields: ['Nama', 'Kelas', 'Tanggal', 'Status', 'Materi'] },
+        absen_kd: { title: 'Kingdom Discipleship', col: 'kehadiran_jemaat', kegiatan: 'Absen KD', fields: ['Nama', 'Kelas', 'Tanggal', 'Status', 'Materi'] },
         absen_doa: { title: 'Absen Doa', col: 'kehadiran_jemaat', kegiatan: 'Absen Doa', fields: ['Nama', 'Wilayah', 'Tanggal', 'Status', 'Keterangan', 'Lokasi GPS'] },
         pertemuan_pemimpin: { title: 'Pertemuan Pemimpin', col: 'kehadiran_jemaat', kegiatan: 'Absen Pertemuan Pemimpin', fields: ['Nama', 'Tanggal', 'Status', 'Keterangan', 'Lokasi Kehadiran'] },
         latihan_pw: { title: 'Latihan PW', col: 'kehadiran_jemaat', kegiatan: 'Absen Latihan PW', fields: ['Nama', 'Tanggal', 'Status', 'Keterangan', 'Lokasi GPS'] },
@@ -528,7 +604,7 @@
         extension: { title: 'Kegiatan Extension', col: 'kehadiran_jemaat', kegiatan: 'Absen Extention', fields: ['Nama', 'Nama Kegiatan', 'Lokasi Kegiatan', 'Tanggal Kegiatan', 'Status', 'Keterangan', 'Lokasi GPS'] },
         bacaan: { title: 'Laporan Baca Alkitab', col: 'laporan_bacaan', fields: ['Nama', 'JC', 'Bacaan', 'Tanggal', 'Hikmat'] },
         pelayanan: { title: 'Laporan Pelayanan', col: 'laporan_pelayanan', timeField: 'created_at', fields: ['Email', 'Kategori', 'Nama Kegiatan', 'Lokasi', 'Tanggal', 'Poin'] },
-        doa_komsel: { title: 'Doa Puasa Jemaat', col: 'laporan_doa', fields: ['Nama', 'Lokasi Doa', 'Hadir', 'Tidak Hadir'] },
+        doa_komsel: { title: 'Doa Puasa Jemaat', col: 'laporan_doa', kegiatan: 'Doa Puasa Jemaat', fields: ['Nama', 'Lokasi Doa', 'Hadir', 'Tidak Hadir'] },
         peringkat_jc: { title: 'Peringkat JC', col: 'peringkat_jc', fields: ['Peringkat', 'Nama JC', 'Total Poin', 'Periode', 'Status'] },
     };
 
@@ -551,7 +627,7 @@
         const rows = [...body.querySelectorAll("tr")];
         rows.forEach(row => {
             const text = row.textContent.toLowerCase();
-            const matches = (!query || text.includes(query)) && (!status || text.includes(status.toLowerCase()));
+            const matches = (!query || text.includes(query)) && (!status || (row.dataset.attendanceStatus ? row.dataset.attendanceStatus === status : text.includes(status.toLowerCase())));
             const show = matches && visibleCount < limit;
             row.hidden = !show;
             if (show) visibleCount++;
@@ -604,9 +680,9 @@
 
         if (!monthSelect || !yearSelect) return;
 
-        const now = new Date();
-        const currentYear = now.getFullYear();
-        const currentMonth = now.getMonth();
+        const now = civilDateFromInstant(new Date()).date;
+        const currentYear = now.getUTCFullYear();
+        const currentMonth = now.getUTCMonth();
 
         yearSelect.innerHTML = "";
 
@@ -625,67 +701,224 @@
         loadDataRealtime(currentType);
     }
 
+    const REPORTING_TIME_ZONE = "Asia/Jayapura";
+    const CIVIL_DAY_MS = 86400000;
+    const WIT_DATE_PARTS = new Intl.DateTimeFormat(
+        "en-US-u-ca-gregory-nu-latn",
+        {
+            timeZone: REPORTING_TIME_ZONE,
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit"
+        }
+    );
+
+    function isValidGregorianDate(year, month, day) {
+        if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day) ||
+            year < 1 || month < 1 || month > 12 || day < 1) return false;
+        const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+        const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        return day <= days[month - 1];
+    }
+
+    // Date objects in the Big Data calendar are WIT civil dates encoded at UTC midnight.
+    // They are not instants; calendar operations must use UTC getters/setters only.
+    function makeCivilDate(year, month, day) {
+        if (!isValidGregorianDate(year, month, day)) return null;
+        const date = new Date(0);
+        date.setUTCHours(0, 0, 0, 0);
+        date.setUTCFullYear(year, month - 1, day);
+        return date;
+    }
+
+    function lastDayOfMonth(year, zeroBasedMonth) {
+        const date = new Date(0);
+        date.setUTCHours(0, 0, 0, 0);
+        date.setUTCFullYear(year, zeroBasedMonth + 1, 0);
+        return makeCivilDate(year, zeroBasedMonth + 1, date.getUTCDate());
+    }
+
+    function civilDateKey(date) {
+        return `${String(date.getUTCFullYear()).padStart(4, "0")}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
+    }
+
+    function civilMonthKey(date) {
+        return `${String(date.getUTCFullYear()).padStart(4, "0")}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
+    }
+
+    function civilDateFromInstant(value) {
+        if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
+            return { status: "invalid", date: null, reason: "invalid_instant" };
+        }
+        const parts = Object.fromEntries(WIT_DATE_PARTS.formatToParts(value).map(part => [part.type, part.value]));
+        const date = makeCivilDate(Number(parts.year), Number(parts.month), Number(parts.day));
+        return date
+            ? { status: "valid", date, reason: null }
+            : { status: "invalid", date: null, reason: "invalid_wit_calendar_date" };
+    }
+
+    function parseReportingDate(value) {
+        if (value === undefined || value === null || (typeof value === "string" && !value.trim())) {
+            return { status: "missing", date: null, reason: null };
+        }
+
+        if (value instanceof Date) return civilDateFromInstant(value);
+        if (typeof value === "number") return civilDateFromInstant(new Date(value));
+        if (typeof value === "object" && typeof value.toDate === "function") {
+            try { return civilDateFromInstant(value.toDate()); }
+            catch { return { status: "invalid", date: null, reason: "timestamp_conversion_failed" }; }
+        }
+        if (typeof value !== "string") return { status: "invalid", date: null, reason: "unsupported_date_type" };
+
+        const text = value.trim();
+        const isoDate = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        if (isoDate) {
+            const [, y, m, d] = isoDate.map(Number);
+            const date = makeCivilDate(y, m, d);
+            return date
+                ? { status: "valid", date, reason: null }
+                : { status: "invalid", date: null, reason: "impossible_calendar_date" };
+        }
+
+        const dayFirst = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+        if (dayFirst) {
+            const [, day, month, year] = dayFirst.map(Number);
+            if (day <= 12 && month <= 12) return { status: "ambiguous", date: null, reason: "ambiguous_day_month_order" };
+            const date = makeCivilDate(year, month, day);
+            return date
+                ? { status: "valid", date, reason: null }
+                : { status: "invalid", date: null, reason: "impossible_calendar_date" };
+        }
+
+        const isoTimestamp = text.match(/^(\d{4})-(\d{2})-(\d{2})T/);
+        if (isoTimestamp) {
+            const [, y, m, d] = isoTimestamp.map(Number);
+            if (!isValidGregorianDate(y, m, d)) return { status: "invalid", date: null, reason: "impossible_calendar_date" };
+            if (!/(?:Z|[+-]\d{2}:\d{2})$/i.test(text)) {
+                return { status: "ambiguous", date: null, reason: "timezone_missing" };
+            }
+            const instant = new Date(text);
+            return Number.isNaN(instant.getTime())
+                ? { status: "invalid", date: null, reason: "invalid_timestamp" }
+                : civilDateFromInstant(instant);
+        }
+
+        // Preserve parseable legacy values as reviewable ambiguity; never guess their zone/order.
+        const legacy = new Date(text);
+        return Number.isNaN(legacy.getTime())
+            ? { status: "invalid", date: null, reason: "unrecognized_date_format" }
+            : { status: "ambiguous", date: null, reason: "unsupported_or_timezone_less_format" };
+    }
+
+    function reportingEventDateFields(record) {
+        const data = record?.data || record || {};
+        if (record?.collection === "laporan_komsel_umum" && data.kegiatan === "Absen Komsel Gabungan") {
+            return ["gabungan_tanggal_pelaksanaan", "tanggal_str", "tanggal", "tanggal_kegiatan"];
+        }
+        if (record?.collection === "kehadiran_jemaat" && data.kegiatan === "Absen Extention") {
+            return ["extension_tanggal", "tanggal_kegiatan", "tanggal", "tanggal_str"];
+        }
+        if (record?.collection === "laporan_pelayanan") return ["tanggal", "tanggal_kegiatan", "tanggal_str"];
+        if (record?.collection === "laporan_bacaan") return ["tanggal_str", "tanggal"];
+        if (record?.collection === "kehadiran_jemaat" || record?.collection === "laporan_doa") {
+            return ["tanggal", "tanggal_str", "tanggal_kegiatan"];
+        }
+        return ["tanggal_str", "tanggal", "tanggal_kegiatan"];
+    }
+
+    function resolveReportingDate(record) {
+        const data = record?.data || record || {};
+        for (const field of reportingEventDateFields(record)) {
+            const value = data[field];
+            if (value === undefined || value === null || (typeof value === "string" && !value.trim())) continue;
+            return { ...parseReportingDate(value), source: "event", field };
+        }
+        for (const field of ["timestamp", "created_at"]) {
+            const value = data[field];
+            if (value === undefined || value === null || (typeof value === "string" && !value.trim())) continue;
+            return { ...parseReportingDate(value), source: "submission_fallback", field };
+        }
+        return { status: "missing", date: null, reason: null, source: null, field: null };
+    }
+
+    function getCivilRecordDate(record) {
+        const resolved = resolveReportingDate(record);
+        return resolved.status === "valid" ? resolved.date : null;
+    }
+
+    // Screen dates are WIT civil days, not instants. PDF query parity is deferred to R7.
+    function getRecordDate(data, cfg = {}) {
+        return getCivilRecordDate({ collection: cfg.collection || cfg.col, data });
+    }
+
+    function resolveBigDataRecordDate(doc, cfg = {}) {
+        return resolveReportingDate({ collection: doc.collection || cfg.collection || cfg.col, data: doc.data() || {} });
+    }
+
+    function formatReportingDay(date) {
+        return date.toLocaleDateString("id-ID", { timeZone: "UTC" });
+    }
+
+    // Preserve chronological ordering inside a civil day without fabricating a time
+    // for date-only records. Submission time is a tie-breaker, not a period selector.
+    function reportingInstantMillis(value) {
+        if (value === null || value === undefined) return null;
+        let instant;
+        try {
+            if (value instanceof Date) instant = value;
+            else if (typeof value === "number") instant = new Date(value);
+            else if (typeof value === "object" && typeof value.toDate === "function") instant = value.toDate();
+            else if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T/i.test(value.trim()) && /(?:Z|[+-]\d{2}:\d{2})$/i.test(value.trim()) && parseReportingDate(value).status === "valid") instant = new Date(value.trim());
+            else return null;
+        } catch { return null; }
+        return instant instanceof Date && Number.isFinite(instant.getTime()) ? instant.getTime() : null;
+    }
+
+    function reportingSortTime(data, resolved) {
+        return reportingInstantMillis(data[resolved.field]) ?? reportingInstantMillis(data.timestamp) ?? reportingInstantMillis(data.created_at) ?? Number.NEGATIVE_INFINITY;
+    }
+
+    function reportingMonthBounds(year, month) {
+        if (!Number.isInteger(year) || year < 1 || year > 9999 || !Number.isInteger(month) || month < 0 || month > 11) return null;
+        const start = makeCivilDate(year, month + 1, 1);
+        const end = lastDayOfMonth(year, month);
+        end.setUTCHours(23, 59, 59, 999);
+        return { start, end };
+    }
+
     function getPeriodBounds() {
         const monthSelect = document.getElementById("monthSelect");
         const yearSelect = document.getElementById("yearSelect");
-
-        if (!monthSelect || !yearSelect) {
-            return null;
-        }
-
-        const month = Number(monthSelect.value);
-        const year = Number(yearSelect.value);
-
-        if (!Number.isInteger(month) || !Number.isInteger(year)) {
-            return null;
-        }
-
-        return {
-            start: new Date(year, month, 1, 0, 0, 0, 0),
-            end: new Date(year, month + 1, 0, 23, 59, 59, 999)
-        };
+        if (!monthSelect || !yearSelect || monthSelect.value === "" || yearSelect.value === "") return null;
+        return reportingMonthBounds(Number(yearSelect.value), Number(monthSelect.value));
     }
 
-    function getRecordDate(data, cfg = {}) {
-        const fields = [cfg.timeField, "timestamp", "created_at", "tanggal_str", "tanggal", "tanggal_kegiatan"]
-            .filter((field, index, all) => field && all.indexOf(field) === index);
-        for (const field of fields) {
-            const value = data?.[field];
-            if (!value) continue;
-            if (typeof value.toDate === "function") {
-                const result = value.toDate();
-                if (!Number.isNaN(result.getTime())) return result;
-            }
-            if (value instanceof Date && !Number.isNaN(value.getTime())) return value;
-            const raw = String(value).trim();
-            const localDate = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
-            const result = localDate
-                ? new Date(Number(localDate[3]), Number(localDate[2]) - 1, Number(localDate[1]))
-                : new Date(raw);
-            if (!Number.isNaN(result.getTime())) return result;
-        }
-        return null;
-    }
-
-    function filterAndSortSnapshot(snapshot, cfg = {}, periodVal) {
+    function filterAndSortSnapshot(snapshot, cfg = {}, periodVal, review = null) {
         const bounds = getPeriodBounds();
         const regionFilter = document.getElementById("bdRegionFilter")?.value || "";
         const jcFilter = document.getElementById("bdJcFilter")?.value || "";
+        const dates = new Map();
         const docs = (snapshot?.docs || []).filter(doc => {
             const data = doc.data() || {};
             if (cfg.wilayah && (data.wilayah_ibadah || data.wilayah) !== cfg.wilayah) return false;
-            if (cfg.kegiatan && data.kegiatan !== cfg.kegiatan) return false;
+            if (!matchesBigDataActivity(data, cfg.kegiatan)) return false;
             const region = data.wilayah_ibadah || data.wilayah || data.lokasi_berjemaat || data.jemaat || "";
             const group = data.jc || data.JC || data.komsel || data.nama_jc || data.nama_komsel || data.gabungan_nama_komsel || "";
             if (regionFilter && region !== regionFilter) return false;
             if (jcFilter && group !== jcFilter) return false;
-            if (bounds) {
-                const date = getRecordDate(data, cfg);
-                if (!date || date < bounds.start || date > bounds.end) return false;
+            const resolved = resolveBigDataRecordDate(doc, cfg);
+            if (resolved.status !== "valid") {
+                if (review) review[resolved.status] = (review[resolved.status] || 0) + 1;
+                return false;
             }
+            if (!bounds || resolved.date < bounds.start || resolved.date > bounds.end) return false;
+            dates.set(doc, { day: resolved.date.getTime(), instant: reportingSortTime(data, resolved) });
             return true;
         });
-        docs.sort((a, b) => (getRecordDate(b.data(), cfg)?.getTime() || 0) - (getRecordDate(a.data(), cfg)?.getTime() || 0));
+        docs.sort((a, b) => {
+            const left = dates.get(a), right = dates.get(b);
+            return right.day - left.day || (right.instant === left.instant ? 0 : right.instant > left.instant ? 1 : -1);
+        });
         return docs;
     }    function refreshDashboardFilterOptions(snapshot) {
         [["bdRegionFilter", "Semua Wilayah", ["wilayah_ibadah", "wilayah", "lokasi_berjemaat", "jemaat"]], ["bdJcFilter", "Semua JC / Komsel", ["jc", "JC", "komsel", "nama_jc", "nama_komsel", "gabungan_nama_komsel"]]].forEach(([id, label, fields]) => {
@@ -705,7 +938,7 @@
         komsel: { collection: "laporan_komsel_umum", kegiatan: "Absen Komsel Reguler" },
         gabungan: { collection: "laporan_komsel_umum", kegiatan: "Absen Komsel Gabungan" },
         pemimpin: { collection: "kehadiran_jemaat", kegiatan: "Absen Pertemuan Pemimpin" },
-        doa: { collection: "laporan_doa" }
+        doa: { collection: "laporan_doa", kegiatan: "Doa Puasa Jemaat" }
     };
 
     function wrapRealtimeRecord(collectionName, doc) {
@@ -724,7 +957,7 @@
         if (!mapping) return [];
         return unifiedRealtimeDataset.filter(record => {
             if (record.collection !== mapping.collection) return false;
-            return !mapping.kegiatan || record.data().kegiatan === mapping.kegiatan;
+            return matchesBigDataActivity(record.data(), mapping.kegiatan);
         });
     }
 
@@ -736,7 +969,7 @@
                 if (record.collection !== cfg.col) return false;
                 const data = record.data();
                 const activity = cfg.kegiatan || (type.startsWith("ibadah_") ? "Absen Ibadah Raya" : "");
-                if (activity && data.kegiatan !== activity) return false;
+                if (!matchesBigDataActivity(data, activity)) return false;
                 return true;
             });
         }
@@ -763,7 +996,7 @@
             badge.title = "Menunggu snapshot dari listener Firestore";
         }
         const clock = document.getElementById("bdClock");
-        if (clock && lastRealtimeUpdate) clock.textContent = lastRealtimeUpdate.toLocaleString("id-ID");
+        if (clock && lastRealtimeUpdate) clock.textContent = lastRealtimeUpdate.toLocaleString("id-ID", { timeZone: "Asia/Jayapura" });
     }
 
     function renderRealtimeKpis() {
@@ -780,14 +1013,13 @@
     }
 
     function getRealtimeRecordDate(record) {
-        return getRecordDate(record.data());
+        return resolveBigDataRecordDate(record).date;
     }
 
     function renderRealtimeActivity() {
         const activity = document.getElementById("bdActivity");
         if (!activity) return;
         const records = filterAndSortSnapshot({ docs: unifiedRealtimeDataset }, {}, null)
-            .sort((a, b) => (getRealtimeRecordDate(b)?.getTime() || 0) - (getRealtimeRecordDate(a)?.getTime() || 0))
             .slice(0, 10);
         activity.replaceChildren();
         if (!records.length) { activity.textContent = "Belum ada data pada periode ini."; return; }
@@ -798,11 +1030,11 @@
             title.textContent = data.nama || data.Nama || data.pengirim || data.email || "Nama belum tersedia";
             const detail = document.createElement("small");
             const date = getRealtimeRecordDate(record);
-            const activityName = data.kegiatan || (record.collection === "laporan_bacaan" ? "Laporan Alkitab" : record.collection === "laporan_doa" ? "Doa Puasa Jemaat" : record.collection);
-            const region = data.wilayah_ibadah || data.wilayah || data.lokasi_berjemaat || data.jemaat || "Wilayah belum tersedia";
-            const jc = data.jc || data.JC || data.komsel || data.nama_jc || "JC belum tersedia";
-            const status = String(data.status || data.status_doa || "Belum tersedia").toUpperCase();
-            detail.textContent = `${activityName} | ${region} | ${jc} | ${status} | ${date ? date.toLocaleString("id-ID") : "Waktu belum tersedia"}`;
+            const activityName = data.kegiatan || (record.collection === "laporan_bacaan" ? "Laporan Alkitab" : record.collection === "laporan_doa" ? "Jenis Doa Puasa perlu verifikasi" : record.collection);
+            const region = data.wilayah_ibadah || data.wilayah || data.lokasi_ibadah || "Wilayah belum tersedia";
+            const jc = data.gabungan_nama_komsel || data.komsel || data.nama_komsel || data.jc || data.JC || data.nama_jc || "JC belum tersedia";
+            const status = isAttendanceCollection(record.collection) ? attendanceStatus(data) : String(data.status || data.status_doa || "Belum tersedia").toUpperCase();
+            detail.textContent = `${activityName} | ${region} | ${jc} | ${status} | ${date ? formatReportingDay(date) : "Tanggal belum tersedia"}`;
             item.append(title, detail); activity.appendChild(item);
         });
     }
@@ -877,6 +1109,86 @@
         return request;
     }
 
+    let attendanceOperator = null;
+
+    function sameAttendanceValue(a, b) {
+        if (Object.is(a, b)) return true;
+        if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+        if (typeof a.isEqual === "function") return a.isEqual(b);
+        if (Array.isArray(a) !== Array.isArray(b)) return false;
+        return Object.keys(a).length === Object.keys(b).length &&
+            Object.keys(a).every(key => Object.prototype.hasOwnProperty.call(b, key) &&
+                sameAttendanceValue(a[key], b[key]));
+    }
+
+    async function changeAttendancePair(record, action) {
+        const { collection, id } = record;
+        const allowed = ["HADIR", "TIDAK HADIR", "HAPUS"];
+        if (!attendanceOperator || firebase.auth().currentUser?.uid !== attendanceOperator ||
+            !isAttendanceCollection(collection) || !id || id.includes("/") || !allowed.includes(action)) {
+            throw new Error("Akses ditolak.");
+        }
+        const expected = record.data();
+        const source = db.collection(collection).doc(id);
+        const mirror = db.collection("statistik_jemaat_pusat").doc(id);
+        await db.runTransaction(async tx => {
+            const report = await tx.get(source);
+            const copy = await tx.get(mirror);
+            if (!report.exists || !copy.exists || "type" in expected ||
+                !expected.uid || !expected.profile_id || !expected.timestamp || !expected.tanggal ||
+                !sameAttendanceValue(expected, report.data()) ||
+                !sameAttendanceValue({ ...expected, type: "Umum_Entry" }, copy.data())) {
+                throw new Error("Pasangan laporan berubah atau tidak sesuai.");
+            }
+            if (action === "HAPUS") {
+                tx.delete(source);
+                tx.delete(mirror);
+            } else {
+                const patch = { status: action };
+                for (const alias of ["Status", "status_doa"]) {
+                    if (Object.prototype.hasOwnProperty.call(expected, alias)) patch[alias] = action;
+                }
+                tx.update(source, patch);
+                tx.update(mirror, patch);
+            }
+        });
+    }
+
+    function attachAttendanceActions(records) {
+        if (!attendanceOperator || !records.length) return;
+        const table = document.getElementById("data-list");
+        if (table.rows.length !== records.length) return;
+        const header = document.getElementById("table-head").rows[0];
+        if (!header.querySelector("[data-actions]")) {
+            const cell = document.createElement("th");
+            cell.dataset.actions = "true";
+            cell.textContent = "Tindakan";
+            header.appendChild(cell);
+        }
+        records.forEach((record, i) => {
+            const button = document.createElement("input");
+            button.type = "button";
+            button.value = "Kelola";
+            button.onclick = async () => {
+                const item = record.data();
+                const action = prompt([item.kegiatan, item.tanggal, item.nama, record.id,
+                    "Ketik HADIR, TIDAK HADIR atau HAPUS"].join("\n"));
+                if (!["HADIR", "TIDAK HADIR", "HAPUS"].includes(action)) return;
+                if (!confirm(action + " — " + item.nama + " — " + item.tanggal + " — " + record.id +
+                    "\nKedua salinan laporan akan berubah. Jeda absensi tetap berlaku.")) return;
+                button.disabled = true;
+                try {
+                    await changeAttendancePair(record, action);
+                } catch {
+                    alert("Perubahan ditolak. Muat ulang dan periksa kedua salinan laporan.");
+                } finally {
+                    button.disabled = false;
+                }
+            };
+            table.rows[i].insertCell().appendChild(button);
+        });
+    }
+
     function loadDataRealtime(type) {
         const cfg = menuConfig[type];
         if (!cfg) return;
@@ -884,9 +1196,24 @@
         document.getElementById("table-head").innerHTML = `<tr>${cfg.fields.map(field => `<th>${field}</th>`).join("")}</tr>`;
         const renderTab = records => {
             refreshDashboardFilterOptions({ docs: records });
-            const filteredDocs = filterAndSortSnapshot({ docs: records }, cfg, null);
+            const review = {};
+            const filteredDocs = filterAndSortSnapshot({ docs: records }, cfg, null, review);
+            const notice = document.getElementById("bdDateReview");
+            if (notice) {
+                const invalid = review.invalid || 0, ambiguous = review.ambiguous || 0, missing = review.missing || 0;
+                notice.hidden = !(invalid + ambiguous + missing);
+                notice.textContent = `Perlu evaluasi tanggal (seluruh periode, sesuai filter wilayah/JC): ${invalid} tidak valid, ${ambiguous} ambigu, ${missing} kosong. Tidak dihitung dalam periode.`;
+            }
+            const attendanceNotice = document.getElementById("bdAttendanceReview");
+            if (attendanceNotice) {
+                const invalidStatus = isAttendanceCollection(cfg.col) ? filteredDocs.filter(doc => attendanceStatus(doc.data()) === "PERLU VERIFIKASI").length : 0;
+                const wrongActivity = cfg.col === "laporan_doa" ? unifiedRealtimeDataset.filter(doc => doc.collection === cfg.col && !matchesBigDataActivity(doc.data(), cfg.kegiatan)).length : 0;
+                attendanceNotice.hidden = !(invalidStatus + wrongActivity);
+                attendanceNotice.textContent = `Perlu verifikasi: ${invalidStatus} status absensi pada periode/filter ini; ${wrongActivity} jenis kegiatan Doa Puasa tidak sesuai (seluruh data Doa Puasa yang dimuat). Tidak dihitung sebagai kehadiran terverifikasi.`;
+            }
             const { html, pData, bData, lData } = formatTableData(type, filteredDocs);
             document.getElementById("data-list").innerHTML = html;
+            if (isAttendanceCollection(cfg.col)) attachAttendanceActions(filteredDocs);
             filterBigDataRows();
             loadActiveMembers().then(activeMembers => renderCharts(pData, lData, bData, filteredDocs, activeMembers, cfg));
         };
@@ -900,32 +1227,36 @@
     function formatTableData(type, snapshot) {
         const cfg = menuConfig[type];
         let html = "";
-        let pData = {}, bData = {}, lData = {};
+        let pData = {}, bData = Object.create(null), lData = {};
         let tableRows = [];
+        const safeGroup = value => String(value).replaceAll("&", "&amp;")
+            .replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+            .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 
         snapshot.forEach(doc => {
             const d = doc.data();
             const nama = d.nama || d.Nama || d.pengirim || "-";
-            const jc = d.jc || d.JC || d.komsel || d.nama_jc || "Umum";
-            const status = (d.status || d.status_doa || "HADIR").toUpperCase();
+            const jc = d.gabungan_nama_komsel || d.komsel || d.nama_komsel || d.jc || d.JC || d.nama_jc || "Belum tersedia";
+            const status = bigDataStatus(d, cfg.col);
             
             let tglTampil = "-";
             let tglGrafik = "-"; 
             
             const dateObj = getRecordDate(d, cfg);
             if (dateObj) {
-                tglTampil = formatFullDate(dateObj);
-                tglGrafik = dateObj.toLocaleDateString('id-ID');
+                tglTampil = formatReportingDay(dateObj);
+                tglGrafik = formatReportingDay(dateObj);
             }
 
             pData[status] = (pData[status] || 0) + 1;
             bData[jc] = (bData[jc] || 0) + 1;
             lData[tglGrafik] = (lData[tglGrafik] || 0) + 1;
 
+            const rowStart = html.length;
             let row = [];
             if (type === 'bacaan') {
                 const bacaanUtama = d.pasal_utama_full || "-";
-                html += `<tr><td>${nama}</td><td>${jc}</td><td>${bacaanUtama}</td><td>${tglTampil}</td><td>${d.pasal_hikmat || "-"}</td></tr>`;
+                html += `<tr><td>${nama}</td><td>${safeGroup(jc)}</td><td>${bacaanUtama}</td><td>${tglTampil}</td><td>${d.pasal_hikmat || "-"}</td></tr>`;
                 row = [nama, jc, bacaanUtama, tglTampil, d.pasal_hikmat || "-"];
             } else if (type === 'peringkat_jc') {
                 html += `<tr><td>#${d.ranking || '-'}</td><td>${d.nama_jc}</td><td>${d.poin}</td><td>${d.periode}</td><td>AKTIF</td></tr>`;
@@ -936,10 +1267,10 @@
                 html += `<tr><td>${nama}</td><td>${tglTampil}</td><td>${status}</td><td>${keteranganKomsel}</td><td style="font-size:10px; color: #555;"><i class="fas fa-map-marker-alt"></i> ${lokasiKomsel}</td></tr>`;
                 row = [nama, tglTampil, status, keteranganKomsel, lokasiKomsel];
             } else if (type === 'komsel_gabungan') {
-                const tanggalGabungan = d.gabungan_tanggal_pelaksanaan || tglTampil;
+                const tanggalGabungan = tglTampil;
                 const lokasiGabungan = d.gabungan_lokasi || "-";
-                const namaGabungan = d.gabungan_nama_komsel || d.komsel || "Umum";
-                html += `<tr><td>${nama}</td><td>${namaGabungan}</td><td>${tanggalGabungan}</td><td>${status}</td><td>${lokasiGabungan}</td></tr>`;
+                const namaGabungan = jc;
+                html += `<tr><td>${nama}</td><td>${safeGroup(namaGabungan)}</td><td>${tanggalGabungan}</td><td>${status}</td><td>${lokasiGabungan}</td></tr>`;
                 row = [nama, namaGabungan, tanggalGabungan, status, lokasiGabungan];
             } else if (
                 type === 'ibadah_abepura' ||
@@ -950,9 +1281,9 @@
             ) {
                 const namaIbadah = d.nama || d.Nama || "-";
                 const wilayahIbadah = d.wilayah_ibadah || "-";
-                const tanggalIbadah = d.tanggal || tglTampil;
+                const tanggalIbadah = tglTampil;
                 const statusIbadah =
-                    (d.status || "").toUpperCase() || "-";
+                    status;
                 const keteranganIbadah =
                     d.keterangan || "-";
 
@@ -971,11 +1302,27 @@
                     statusIbadah,
                     keteranganIbadah
                 ];
+            } else if (type === 'absen_kd') {
+                const safeKD = value => String(value ?? "-")
+                    .replace(/&/g, "&amp;")
+                    .replace(/</g, "&lt;")
+                    .replace(/>/g, "&gt;")
+                    .replace(/"/g, "&quot;")
+                    .replace(/'/g, '&#39;');
+
+                const namaKD = d.nama || d.Nama || "-";
+                const kelasKD = d.kelas || "-";
+                const tanggalKD = tglTampil;
+                const statusKD = status;
+                const materiKD = d.materi || "-";
+
+                row = [namaKD, kelasKD, tanggalKD, statusKD, materiKD];
+                html += "<tr>" + row.map(value => "<td>" + safeKD(value) + "</td>").join("") + "</tr>";
             } else if (type === 'absen_doa') {
                 const namaDoa = d.nama || d.Nama || "-";
                 const wilayahDoa = d.wilayah_ibadah || "-";
-                const tanggalDoa = d.tanggal || tglTampil;
-                const statusDoa = (d.status || "").toUpperCase() || "-";
+                const tanggalDoa = tglTampil;
+                const statusDoa = status;
                 const keteranganDoa = d.keterangan || "-";
                 const lokasiGPSDoa = d.alamat_fisik || d.lokasi_koordinat || "-";
 
@@ -983,8 +1330,8 @@
                 row = [namaDoa, wilayahDoa, tanggalDoa, statusDoa, keteranganDoa, lokasiGPSDoa];
             } else if (type === 'pertemuan_pemimpin') {
                 const namaPemimpin = d.nama || d.Nama || "-";
-                const tanggalPemimpin = d.tanggal || tglTampil;
-                const statusPemimpin = (d.status || "").toUpperCase() || "-";
+                const tanggalPemimpin = tglTampil;
+                const statusPemimpin = status;
                 const keteranganPemimpin = d.keterangan || "-";
                 const lokasiGPSPemimpin = d.lokasi_kehadiran || "-";
 
@@ -992,8 +1339,8 @@
                 row = [namaPemimpin, tanggalPemimpin, statusPemimpin, keteranganPemimpin, lokasiGPSPemimpin];
             } else if (type === 'latihan_pw') {
                 const namaLatihan = d.nama || d.Nama || "-";
-                const tanggalLatihan = d.tanggal || tglTampil;
-                const statusLatihan = (d.status || "").toUpperCase() || "-";
+                const tanggalLatihan = tglTampil;
+                const statusLatihan = status;
                 const keteranganLatihan = d.keterangan || "-";
                 const lokasiGPSLatihan = d.alamat_fisik || d.lokasi_koordinat || "-";
 
@@ -1002,8 +1349,8 @@
             } else if (type === 'pelayanan_pw' || type === 'pelayanan_nonpw') {
                 const namaPelayanan = d.nama || d.Nama || "-";
                 const jenisPelayanan = cfg.serviceField ? (d[cfg.serviceField] || "-") : "-";
-                const tanggalPelayananJemaat = d.tanggal || tglTampil;
-                const statusPelayananJemaat = (d.status || "").toUpperCase() || "-";
+                const tanggalPelayananJemaat = tglTampil;
+                const statusPelayananJemaat = status;
                 const keteranganPelayananJemaat = d.keterangan || "-";
                 const lokasiGPSPelayananJemaat = d.alamat_fisik || d.lokasi_koordinat || "-";
 
@@ -1013,8 +1360,8 @@
                 const namaExtension = d.nama || d.Nama || "-";
                 const namaKegiatanExtension = d.extension_nama_kegiatan || "-";
                 const lokasiKegiatanExtension = d.extension_lokasi || "-";
-                const tanggalKegiatanExtension = d.extension_tanggal || d.tanggal || tglTampil;
-                const statusExtension = (d.status || "").toUpperCase() || "-";
+                const tanggalKegiatanExtension = tglTampil;
+                const statusExtension = status;
                 const keteranganExtension = d.keterangan || "-";
                 const lokasiGPSExtension = d.alamat_fisik || d.lokasi_koordinat || "-";
 
@@ -1025,7 +1372,7 @@
                 const kategoriPelayanan = d.kategori || "-";
                 const namaKegiatanPelayanan = d.nama_kegiatan || "-";
                 const lokasiPelayanan = d.lokasi || "-";
-                const tanggalPelayanan = d.tanggal || "-";
+                const tanggalPelayanan = tglTampil;
                 const poinPelayanan = d.poin ?? 0;
 
                 html += `<tr><td>${emailPelayanan}</td><td>${kategoriPelayanan}</td><td>${namaKegiatanPelayanan}</td><td>${lokasiPelayanan}</td><td>${tanggalPelayanan}</td><td>${poinPelayanan}</td></tr>`;
@@ -1033,23 +1380,26 @@
             } else if (type === 'doa_komsel') {
                 const namaDoa = d.nama || d.Nama || "-";
                 const lokasiDoa = d.wilayah_ibadah || "-";
-                const statusDoa = d.status_doa || d.status || "";
+                const statusDoa = status;
                 const alasanTidakHadir = d.pokok_doa || d.keterangan || "-";
 
                 const hadirCell = statusDoa === "HADIR"
                     ? `<span style="color:#007bff; font-size:18px; font-weight:bold;">&#10003;</span>`
                     : "-";
 
-                const tidakHadirCell = statusDoa === "TIDAK HADIR"
+                const tidakHadirCell = statusDoa === "PERLU VERIFIKASI" ? statusDoa : statusDoa === "TIDAK HADIR"
                     ? `<span style="color:#dc3545; font-weight:bold;">${alasanTidakHadir}</span>`
                     : "-";
 
                 html += `<tr><td>${namaDoa}</td><td>${lokasiDoa}</td><td style="text-align:center;">${hadirCell}</td><td>${tidakHadirCell}</td></tr>`;
-                row = [namaDoa, lokasiDoa, statusDoa === "HADIR" ? "&#10003;" : "-", statusDoa === "TIDAK HADIR" ? alasanTidakHadir : "-"];
+                row = [namaDoa, lokasiDoa, statusDoa === "HADIR" ? "&#10003;" : "-", statusDoa === "PERLU VERIFIKASI" ? statusDoa : statusDoa === "TIDAK HADIR" ? alasanTidakHadir : "-"];
             } else {
                 let ket = d.alasan || d.keterangan || d.materi || d.lokasi || d.pokok_doa || d.isi_pesan || "-";
-                html += `<tr><td>${nama}</td><td>${jc}</td><td>${tglTampil}</td><td>${status}</td><td>${ket}</td></tr>`;
+                html += `<tr><td>${nama}</td><td>${safeGroup(jc)}</td><td>${tglTampil}</td><td>${status}</td><td>${ket}</td></tr>`;
                 row = [nama, jc, tglTampil, status, ket];
+            }
+            if (isAttendanceCollection(cfg.col)) {
+                html = html.slice(0, rowStart) + html.slice(rowStart).replace("<tr>", `<tr data-attendance-status="${status}">`);
             }
             tableRows.push(row);
         });
@@ -1087,49 +1437,12 @@
      * POPULASI JEMAAT AKTIF
      * ============================================================
      */
-    const activePopulation =
-        getActivePopulation(
-            activeMembers,
-            cfg
-        );
-
-    const isPertemuanPemimpin =
-        cfg?.kegiatan ===
-        "Absen Pertemuan Pemimpin";
-
-    /*
-     * ============================================================
-     * IDENTITAS ANGGOTA AKTIF
-     * ============================================================
-     */
-    const activeIdentitySet =
-        new Set();
-
-    activeMembers.forEach(
-        member => {
-            const identities = [
-                member.uid,
-                member.email_normalized,
-                member.email,
-                member.nama,
-                member.nama_lengkap
-            ];
-
-            identities.forEach(
-                identity => {
-                    if (!identity) {
-                        return;
-                    }
-
-                    activeIdentitySet.add(
-                        String(identity)
-                            .trim()
-                            .toLowerCase()
-                    );
-                }
-            );
-        }
-    );
+    const stats = membershipParticipation(activeMembers, snapshot, cfg,
+        document.getElementById("bdRegionFilter")?.value,
+        document.getElementById("bdJcFilter")?.value);
+    showIdentityReview(stats);
+    const activePopulation = stats.eligible.size;
+    const isPertemuanPemimpin = cfg?.kegiatan === "Absen Pertemuan Pemimpin";
 
     /*
      * ============================================================
@@ -1156,44 +1469,9 @@
     const pemimpinParticipantSet =
         new Set();
 
-    /*
-     * ============================================================
-     * ANGGOTA UNIK YANG HADIR
-     * ============================================================
-     */
-    const presentIdentitySet =
-        new Set();
-
-    snapshot.forEach(
-        (doc, docIndex) => {
-            const data =
-                typeof doc.data === "function"
-                    ? doc.data() || {}
-                    : doc || {};
-
-            const status =
-                String(
-                    data.status ||
-                    data.status_doa ||
-                    "HADIR"
-                )
-                    .trim()
-                    .toUpperCase();
-
-            const identity =
-                data.uid ||
-                data.email_normalized ||
-                data.email ||
-                data.nama ||
-                data.Nama ||
-                "";
-
-            /*
-             * ----------------------------------------------------
-             * KHUSUS PERTEMUAN PEMIMPIN
-             * ----------------------------------------------------
-             */
-            if (isPertemuanPemimpin) {
+    if (isPertemuanPemimpin) {
+        stats.reports.forEach(({ data, uid, status }, docIndex) => {
+                if (status === "PERLU VERIFIKASI") return;
                 const tanggal =
                     String(
                         data.tanggal ||
@@ -1224,13 +1502,7 @@
                         eventKey
                     );
 
-                    if (identity) {
-                        pemimpinParticipantSet.add(
-                            String(identity)
-                                .trim()
-                                .toLowerCase()
-                        );
-                    }
+                    if (uid) pemimpinParticipantSet.add(uid);
                 }
 
                 if (status === "TIDAK HADIR") {
@@ -1239,66 +1511,13 @@
                     );
                 }
 
-                return;
-            }
-
-            /*
-             * ----------------------------------------------------
-             * MODE NORMAL
-             * ----------------------------------------------------
-             */
-            if (status !== "HADIR") {
-                return;
-            }
-
-            if (!identity) {
-                return;
-            }
-
-            const normalizedIdentity =
-                String(identity)
-                    .trim()
-                    .toLowerCase();
-
-            if (
-                activeIdentitySet.size > 0 &&
-                !activeIdentitySet.has(
-                    normalizedIdentity
-                )
-            ) {
-                return;
-            }
-
-            if (cfg?.wilayah) {
-                const recordRegion =
-                    data.wilayah_ibadah ||
-                    data.wilayah ||
-                    data.lokasi_berjemaat ||
-                    data.jemaat ||
-                    "";
-
-                if (
-                    normalizeLocationValue(
-                        recordRegion
-                    ) !==
-                    normalizeLocationValue(
-                        cfg.wilayah
-                    )
-                ) {
-                    return;
-                }
-            }
-
-            presentIdentitySet.add(
-                normalizedIdentity
-            );
-        }
-    );
+        });
+    }
 
     const uniquePresent =
         isPertemuanPemimpin
             ? pemimpinParticipantSet.size
-            : presentIdentitySet.size;
+            : stats.present.size;
 
     const actualLeaderEvents =
         pemimpinEventSet.size;
@@ -1337,36 +1556,6 @@
                     : "0.0"
             );
 
-    /*
-     * Ketidakhadiran normal tetap berdasarkan laporan
-     * eksplisit TIDAK HADIR.
-     *
-     * Pertemuan Pemimpin menggunakan event yang memiliki
-     * laporan eksplisit TIDAK HADIR.
-     */
-    const negatif =
-        isPertemuanPemimpin
-            ? (
-                actualLeaderEvents > 0
-                    ? Number(
-                        (
-                            absentLeaderEvents /
-                            actualLeaderEvents
-                        ) * 100
-                    ).toFixed(1)
-                    : "0.0"
-            )
-            : (
-                activePopulation > 0
-                    ? Number(
-                        (
-                            tidakHadir /
-                            activePopulation
-                        ) * 100
-                    ).toFixed(1)
-                    : "0.0"
-            );
-
     const bdActive = document.getElementById("bdActive");
     const bdPresent = document.getElementById("bdPresent");
     const bdAbsent = document.getElementById("bdAbsent");
@@ -1376,7 +1565,7 @@
         if (bdPresent) bdPresent.textContent = String(uniquePresent);
         if (bdAbsent) bdAbsent.textContent = "--";
         if (bdRate) bdRate.textContent = "--";
-    } else if (!activeMembers.length) {
+    } else if (!activePopulation) {
         if (bdActive) bdActive.textContent = "Belum tersedia";
         if (bdPresent) bdPresent.textContent = "Belum tersedia";
         if (bdAbsent) bdAbsent.textContent = "Belum tersedia";
@@ -1384,34 +1573,18 @@
     } else {
         if (bdActive) bdActive.textContent = String(activePopulation);
         if (bdPresent) bdPresent.textContent = String(uniquePresent);
-        if (bdAbsent) bdAbsent.textContent = String(Math.max(0, activePopulation - uniquePresent));
+        if (bdAbsent) bdAbsent.textContent = String(activePopulation - uniquePresent);
         if (bdRate) bdRate.textContent = `${positif}%`;
     }
     const regionPanel = document.getElementById("bdRegions");
     if (regionPanel) {
-        const regionGroups = new Map();
-        const identityRegions = new Map();
-        activeMembers.forEach(member => {
-            const region = member.wilayah || member.lokasi_berjemaat || member.jemaat || "";
-            if (!region) return;
-            const key = normalizeLocationValue(region);
-            if (!regionGroups.has(key)) regionGroups.set(key, { label: region, total: 0, present: new Set() });
-            regionGroups.get(key).total++;
-            [member.uid, member.email_normalized, member.email, member.nama, member.nama_lengkap].filter(Boolean).forEach(value => identityRegions.set(String(value).trim().toLowerCase(), key));
-        });
-        snapshot.forEach(doc => {
-            const data = doc.data() || {};
-            if (String(data.status || data.status_doa || "HADIR").toUpperCase() !== "HADIR") return;
-            const identity = String(data.uid || data.email_normalized || data.email || data.nama || data.Nama || "").trim().toLowerCase();
-            const key = identityRegions.get(identity);
-            if (key && regionGroups.has(key)) regionGroups.get(key).present.add(identity);
-        });
+        const regionGroups = stats.regions;
         const rows = [...regionGroups.values()].sort((a,b) => b.total-a.total).slice(0,8);
         regionPanel.replaceChildren();
         if (isPertemuanPemimpin) regionPanel.textContent = "Partisipasi populasi umum tidak dihitung untuk kegiatan AD HOC.";
         else if (!rows.length) regionPanel.textContent = "Belum ada data partisipasi.";
         else rows.forEach(group => {
-            const percent = group.total ? Math.min(100, group.present.size / group.total * 100) : 0;
+            const percent = group.total ? group.present.size / group.total * 100 : 0;
             const row = document.createElement("div"); row.className = "bd-region-row";
             const name = document.createElement("span"); name.textContent = group.label;
             const track = document.createElement("div"); track.className = "bd-track";
@@ -1497,7 +1670,7 @@
     /* TREND AKTIVITAS HARIAN DARI DATA SNAPSHOT */
     if (myCharts.line) myCharts.line.destroy();
     const trendEntries = Object.entries(l).filter(([date]) => date !== "-").sort((a, b) => {
-        const parseDate = value => { const parts = value.split("/"); return parts.length === 3 ? new Date(Number(parts[2]), Number(parts[1]) - 1, Number(parts[0])).getTime() : 0; };
+        const parseDate = value => { const parts = value.split("/"); return parts.length === 3 ? makeCivilDate(Number(parts[2]), Number(parts[1]), Number(parts[0]))?.getTime() || 0 : 0; };
         return parseDate(a[0]) - parseDate(b[0]);
     });
     myCharts.line = new Chart(document.getElementById("lineChart"), {
@@ -1782,15 +1955,20 @@
         return y;
     }
 
-    function buildPdfModel(snapshot) {
+    function buildPdfModel(snapshot, cfg = {}) {
         const records = [];
         const allFields = {};
         const statuses = {};
 
         snapshot.forEach((snap, index) => {
             const data = snap.data() || {};
+            const activity = cfg.col === "laporan_doa" ? "Doa Puasa Jemaat"
+                : cfg.kegiatan || (cfg.wilayah ? "Absen Ibadah Raya" : "");
+            if (snap.collection && cfg.col && snap.collection !== cfg.col) return;
+            if (!matchesBigDataActivity(data, activity)) return;
+            if (cfg.wilayah && (data.wilayah_ibadah || data.wilayah) !== cfg.wilayah) return;
             const record = {
-                no: index + 1,
+                no: records.length + 1,
                 id: snap.id,
                 data: {}
             };
@@ -1822,11 +2000,7 @@
                 }
             });
 
-            const status = String(
-                data.status ||
-                data.status_doa ||
-                "HADIR"
-            ).toUpperCase();
+            const status = bigDataStatus(data, cfg.col);
 
             statuses[status] = (statuses[status] || 0) + 1;
 
@@ -1930,8 +2104,7 @@
         const keys = [
             "wilayah_ibadah",
             "wilayah",
-            "lokasi_ibadah",
-            "wilayah_berjemaat"
+            "lokasi_ibadah"
         ];
 
         for (const key of keys) {
@@ -1954,15 +2127,7 @@
             }
         }
 
-        /*
-         * Bila record lama tidak memiliki field wilayah,
-         * wilayah tab tetap valid karena query Big Data
-         * sudah difilter berdasarkan cfg.wilayah.
-         */
-        return (
-            cfg.wilayah ||
-            "Tidak ditentukan"
-        );
+        return "Tidak ditentukan";
     }
 
     function buildPdfInsight(model, cfg, periodText) {
@@ -2071,7 +2236,24 @@
 
         return narrative;
     }
-    async function processTabToPDF(doc, type, isNewPage = false) {
+    function attendancePdfRows(type) {
+        const cfg = menuConfig[type];
+        const state = realtimeState[cfg.col];
+        if (state?.status !== "connected" || !state.snapshot) {
+            throw new Error("Data kehadiran belum siap. Tunggu sinkronisasi lalu ekspor kembali.");
+        }
+        const status = document.getElementById("bdStatus")?.value || "";
+        const search = (document.getElementById("bdSearch")?.value || "").trim().toLowerCase();
+        const docs = filterAndSortSnapshot({ docs: getRecordsForTab(type) }, cfg);
+        return docs.filter(record => {
+            if (status && bigDataStatus(record.data(), cfg.col) !== status) return false;
+            if (!search) return true;
+            const cells = formatTableData(type, [record]).tableRows[0];
+            return cells.join("").replaceAll("&#10003;", "✓").toLowerCase().includes(search);
+        });
+    }
+
+    async function processTabToPDF(doc, type, isNewPage, selection) {
         if (isNewPage) {
             doc.addPage();
         }
@@ -2081,64 +2263,19 @@
         const margin = 34;
         const cfg = menuConfig[type];
 
-        const monthEl = document.getElementById("monthSelect");
-        const yearEl = document.getElementById("yearSelect");
+        const { monthIndex, yearValue, periodText, rows } = selection;
+        let snapshot;
+        if (isAttendanceCollection(cfg.col)) {
+            snapshot = rows.get(type);
+        } else {
+            const periodStart = new Date(yearValue, monthIndex, 1);
+            const periodEnd = new Date(yearValue, monthIndex + 1, 0, 23, 59, 59, 999);
+            snapshot = await db.collection(cfg.col).orderBy("timestamp", "desc")
+                .where("timestamp", ">=", periodStart)
+                .where("timestamp", "<=", periodEnd).get();
+        }
 
-        const monthIndex = monthEl
-            ? Number(monthEl.value)
-            : new Date().getMonth();
-
-        const yearValue = yearEl
-            ? Number(yearEl.value)
-            : new Date().getFullYear();
-
-        const monthText = monthEl
-            ? monthEl.options[monthEl.selectedIndex].text
-            : "Januari";
-
-        const periodText = `${monthText} ${yearValue}`;
-
-        /*
-         * ============================================================
-         * FILTER PDF HARUS SAMA DENGAN FILTER BIG DATA
-         * ============================================================
-         */
-
-        const periodStart = new Date(
-            yearValue,
-            monthIndex,
-            1,
-            0,
-            0,
-            0,
-            0
-        );
-
-        const periodEnd = new Date(
-            yearValue,
-            monthIndex + 1,
-            0,
-            23,
-            59,
-            59,
-            999
-        );
-
-        let query = db
-            .collection(cfg.col)
-            .orderBy("timestamp", "desc");
-
-        /*
-         * Filter bulan + tahun yang benar-benar dipilih
-         * oleh operator Big Data.
-         */
-        query = query
-            .where("timestamp", ">=", periodStart)
-            .where("timestamp", "<=", periodEnd);
-
-        const snapshot = await query.get();
-
-        const model = buildPdfModel(snapshot);
+        const model = buildPdfModel(snapshot, cfg);
         const insights = buildPdfInsight(model, cfg, periodText);
 
         /*
@@ -3171,15 +3308,30 @@
     async function exportPDF(mode = "single") {        const { jsPDF } = window.jspdf;
         const doc = new jsPDF('p', 'pt', 'a4');
 
-        if (mode === 'single') { 
-            await processTabToPDF(doc, currentType);
-        } else {
-            const keys = Object.keys(menuConfig);
-            for (let i = 0; i < keys.length; i++) {
-                await processTabToPDF(doc, keys[i], i > 0);
+        const keys = mode === "single" ? [currentType] : Object.keys(menuConfig);
+        const month = document.getElementById("monthSelect");
+        const year = document.getElementById("yearSelect");
+        if (!getPeriodBounds()) return alert("Pilih bulan dan tahun sebelum ekspor.");
+        const selection = {
+            monthIndex: Number(month.value), yearValue: Number(year.value),
+            periodText: month.options[month.selectedIndex].text + " " + year.value,
+            rows: new Map()
+        };
+        // Freeze the matching rows before the first asynchronous page render.
+        try {
+            for (const key of keys) {
+                if (isAttendanceCollection(menuConfig[key].col)) {
+                    selection.rows.set(key, attendancePdfRows(key));
+                }
             }
+        } catch (error) {
+            alert(error.message);
+            return;
         }
-        
+        for (let i = 0; i < keys.length; i++) {
+            await processTabToPDF(doc, keys[i], i > 0, selection);
+        }
+
         doc.save(`Laporan_Pondok_Pemulihan_${Date.now()}.pdf`);
         document.getElementById('loading').style.display = 'none';
         document.getElementById('pdfDropdown').classList.remove('show');
@@ -3225,6 +3377,7 @@
                     throw new Error("ADMIN_INACTIVE");
                 }
 
+                attendanceOperator = ["master", "super_admin", "admin"].includes(role) ? user.uid : null;
                 const sessionLabel = document.getElementById("bdSession");
                 if (sessionLabel) sessionLabel.textContent = `${role.toUpperCase()} SESSION`;
 
