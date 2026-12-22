@@ -896,14 +896,16 @@ service cloud.firestore {
 
     function attendancePilotEnabled(uid) {
       let path = /databases/$(database)/documents/attendanceRollout/$(uid);
-      return exists(path) && get(path).data.keys().hasOnly(['historyVerified'])
-        && get(path).data.historyVerified == true;
+      return exists(path) && get(path).data.keys().hasOnly(['historyVerified','activatedAt'])
+        && get(path).data.historyVerified == true
+        && (!get(path).data.keys().hasAny(['activatedAt'])
+          || get(path).data.activatedAt is timestamp);
     }
 
     // Per-member pilot activation is read-only to the member. Provisioning is separate.
     match /attendanceRollout/{uid} {
       allow get: if signedInMemberSession() && request.auth.uid == uid
-        && (resource == null || resource.data.keys().hasOnly(['historyVerified']));
+        && (resource == null || resource.data.keys().hasOnly(['historyVerified','activatedAt']));
       allow list, write: if false;
     }
     match /attendanceConfig/rolling24h {
@@ -1042,13 +1044,21 @@ service cloud.firestore {
         || (!exists(peer) && verifiedLegacyCorrection(collection, id, p)));
     }
 
+    function beforePilotActivation(uid, p) {
+      let path = /databases/$(database)/documents/attendanceRollout/$(uid);
+      let cutover = get(path).data.get('activatedAt', null);
+      let stamp = p.get('timestamp', null);
+      return cutover is timestamp
+        && (!(stamp is timestamp) || stamp < cutover);
+    }
+
     function legacyAdminRecord(collection, p) {
       let uid = p.get('uid', '');
       let kind = p.get('kegiatan', '');
       return !(uid is string && uid.matches('^[^/]{1,128}$')
         && uid != '.' && uid != '..'
         && attendancePilotEnabled(uid)
-        && kind is string && correctionPairKind(collection, p));
+        && kind is string && correctionPairKind(collection, p) && !beforePilotActivation(uid, p));
     }
 
     function pairedAttendanceCreate(collection, id) {
