@@ -887,10 +887,7 @@ service cloud.firestore {
       let p = getAfter(summary).data;
       let target = attendanceCollection(p.kegiatan);
       let report = /databases/$(database)/documents/$(target)/$(l.reportId);
-      let configPath = /databases/$(database)/documents/attendanceConfig/rolling24h;
-      return (attendancePilotEnabled(request.auth.uid)
-          || (exists(configPath) && get(configPath).data.keys().hasOnly(['historyVerified'])
-            && get(configPath).data.historyVerified == true))
+      return attendancePilotEnabled(request.auth.uid)
         && !exists(summary) && !exists(report) && p.uid == request.auth.uid
         && agendaCode(p.kegiatan) == code && p.timestamp == request.time
         && (code in ['ibadah_raya','komsel_reguler','doa_puasa_jemaat'] || l.reportId == l.operationId)
@@ -1045,11 +1042,20 @@ service cloud.firestore {
         || (!exists(peer) && verifiedLegacyCorrection(collection, id, p)));
     }
 
+    function legacyAdminRecord(collection, p) {
+      let uid = p.get('uid', '');
+      let kind = p.get('kegiatan', '');
+      return !(uid is string && uid.matches('^[^/]{1,128}$')
+        && uid != '.' && uid != '..'
+        && attendancePilotEnabled(uid)
+        && kind is string && correctionPairKind(collection, p));
+    }
+
     function pairedAttendanceCreate(collection, id) {
       let p = request.resource.data;
       let summary = /databases/$(database)/documents/statistik_jemaat_pusat/$(id);
       return validAttendance(p, id) && collection == attendanceCollection(p.kegiatan)
-        && newTransition(p, id)
+        && (!attendancePilotEnabled(request.auth.uid) || newTransition(p, id))
         && !exists(summary) && getAfter(summary).data.type == 'Umum_Entry'
         && getAfter(summary).data.diff(p).affectedKeys().hasOnly(['type']);
     }
@@ -1120,8 +1126,8 @@ service cloud.firestore {
     }
 
     match /laporan_doa/{id} {
-      allow update: if attendanceCorrection() && correctionPairUpdate('laporan_doa', id);
-      allow delete: if isAdminWriter() && correctionPairDelete('laporan_doa', id);
+      allow update: if isAdminWriter() && (legacyAdminRecord('laporan_doa', resource.data) || (attendanceCorrection() && correctionPairUpdate('laporan_doa', id)));
+      allow delete: if isAdminWriter() && (legacyAdminRecord('laporan_doa', resource.data) || correctionPairDelete('laporan_doa', id));
     }
 
     match /laporan_bacaan/{document=**} {
@@ -1141,8 +1147,8 @@ service cloud.firestore {
     }
 
     match /kehadiran_jemaat/{id} {
-      allow update: if attendanceCorrection() && correctionPairUpdate('kehadiran_jemaat', id);
-      allow delete: if isAdminWriter() && correctionPairDelete('kehadiran_jemaat', id);
+      allow update: if isAdminWriter() && (legacyAdminRecord('kehadiran_jemaat', resource.data) || (attendanceCorrection() && correctionPairUpdate('kehadiran_jemaat', id)));
+      allow delete: if isAdminWriter() && (legacyAdminRecord('kehadiran_jemaat', resource.data) || correctionPairDelete('kehadiran_jemaat', id));
     }
 
     match /laporan_komsel_umum/{document=**} {
@@ -1154,8 +1160,8 @@ service cloud.firestore {
     }
 
     match /laporan_komsel_umum/{id} {
-      allow update: if attendanceCorrection() && correctionPairUpdate('laporan_komsel_umum', id);
-      allow delete: if isAdminWriter() && correctionPairDelete('laporan_komsel_umum', id);
+      allow update: if isAdminWriter() && (legacyAdminRecord('laporan_komsel_umum', resource.data) || (attendanceCorrection() && correctionPairUpdate('laporan_komsel_umum', id)));
+      allow delete: if isAdminWriter() && (legacyAdminRecord('laporan_komsel_umum', resource.data) || correctionPairDelete('laporan_komsel_umum', id));
     }
 
     match /statistik_jemaat_pusat/{document=**} {
@@ -1166,8 +1172,8 @@ service cloud.firestore {
     }
 
     match /statistik_jemaat_pusat/{id} {
-      allow update: if attendanceCorrection() && correctionPairUpdate('statistik_jemaat_pusat', id);
-      allow delete: if isAdminWriter() && correctionPairDelete('statistik_jemaat_pusat', id);
+      allow update: if isAdminWriter() && (legacyAdminRecord('statistik_jemaat_pusat', resource.data) || (attendanceCorrection() && correctionPairUpdate('statistik_jemaat_pusat', id)));
+      allow delete: if isAdminWriter() && (legacyAdminRecord('statistik_jemaat_pusat', resource.data) || correctionPairDelete('statistik_jemaat_pusat', id));
     }
 
     match /laporan_pelayanan/{document=**} {
