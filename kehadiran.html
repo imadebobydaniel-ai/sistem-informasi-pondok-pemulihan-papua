@@ -49,7 +49,7 @@
     <div class="menu-selector">
         <label><i class="fa-solid fa-list-check"></i> Pilih Jenis Kegiatan:</label>
         <select id="jenis-kegiatan" onchange="cekJenisMenu()">
-            <option value="Absen Ibadah Raya">Ibadah Raya</option>
+            <option value="Absen Ibadah Raya">IBADAH RAYA MINGGU</option>
             <option value="Absen Komsel Reguler">Komsel Reguler</option>
             <option value="Absen Komsel Gabungan">Komsel Gabungan</option>
             <option value="Absen Doa">Absen Doa</option>
@@ -404,6 +404,59 @@
         return {lokasi_koordinat: `${latitude}, ${longitude}`, alamat_fisik: address};
     }
 
+    // BEGIN HOTFIX-007-R8 ROUTING
+    let attendanceRouting = null;
+
+    function redirectActiveAttendance(user) {
+
+        if (!user || user.isAnonymous ||
+            auth.currentUser !== user) {
+            return Promise.resolve(false);
+        }
+
+        if (attendanceRouting?.user === user) {
+            return attendanceRouting.promise;
+        }
+
+        const promise = (async () => {
+            try {
+                const gate = await reportDeadline(
+                    db.collection("attendanceRollout")
+                        .doc(user.uid)
+                        .get({source: "server"})
+                );
+
+                if (auth.currentUser !== user) return false;
+
+                if (
+                    gate.exists &&
+                    !gate.metadata.fromCache &&
+                    !gate.metadata.hasPendingWrites &&
+                    gate.data()?.historyVerified === true
+                ) {
+                    window.location.replace("kehadiran-v2.html");
+                    return true;
+                }
+            } catch (_) {
+                // Preserve legacy availability if the routing
+                // status cannot be confirmed.
+            }
+
+            return false;
+        })();
+
+        attendanceRouting = {user, promise};
+
+        promise.finally(() => {
+            if (attendanceRouting?.promise === promise) {
+                attendanceRouting = null;
+            }
+        });
+
+        return promise;
+    }
+    // END HOTFIX-007-R8 ROUTING
+
     async function handleProses(status) {
         if (attendanceSending) return;
         const windowState = getAllowedWitReportingState();
@@ -414,6 +467,7 @@
             const draft = attendanceDraft(status, windowState.date);
             const user = auth.currentUser || await reportDeadline(authUserPromise);
             if (!user || user.isAnonymous || auth.currentUser?.uid !== user.uid) throw new Error("Silakan masuk kembali.");
+            if (await redirectActiveAttendance(user)) return;
             showLockDisplay("loading", "Memverifikasi...", "Memeriksa status laporan harian Anda...");
             const profile = await reportDeadline(attendanceProfile(user));
             const collection = db.collection(attendanceCollections[draft.kegiatan] || "kehadiran_jemaat");
@@ -463,6 +517,10 @@
             refreshReportingWindowUi();
         }
     }
+
+    auth.onAuthStateChanged(user => {
+        redirectActiveAttendance(user);
+    });
 
     refreshReportingWindowUi();
 </script></body>
