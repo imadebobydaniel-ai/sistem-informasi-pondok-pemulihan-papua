@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Privasi QR SIPAPUA</title>
+<script src="https://www.gstatic.com/firebasejs/12.18.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/12.18.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/12.18.0/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/12.18.0/firebase-app-check-compat.js"></script>
+<script src="sipapua-app-check.js"></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#edf2f7;color:#003366;font:16px system-ui,sans-serif}
+main{max-width:520px;margin:36px auto;padding:24px;background:white;border-radius:16px}
+h1{font-size:23px}
+p{line-height:1.5;color:#334155}
+label{display:flex;gap:12px;margin:20px 0;align-items:flex-start}
+input{width:20px;height:20px;flex-shrink:0}
+button{width:100%;padding:14px;border:0;border-radius:9px;background:#003366;color:white;font-weight:bold}
+button:disabled{opacity:.5}
+a{display:block;text-align:center;margin-top:20px;color:#003366}
+</style>
+</head>
+<body>
+<main>
+<h1>Privasi Kartu QR</h1>
+
+<label>
+<input type="checkbox" id="details" disabled>
+<span>
+<strong>Bagikan detail kartu jemaat</strong>
+<p>Izinkan foto, tanggal lahir, alamat, jabatan dan lokasi berjemaat ditampilkan apabila tersedia saat QR Anda dipindai. Nama, NIJ dan komsel tetap dapat ditampilkan sebagai informasi dasar kartu.</p>
+</span>
+</label>
+
+<label>
+<input type="checkbox" id="friends" disabled>
+<span>
+<strong>Izinkan permintaan pertemanan melalui QR</strong>
+<p>Permintaan tetap memerlukan persetujuan Anda dan mengikuti pengaturan penemuan akun serta pemblokiran yang berlaku.</p>
+</span>
+</label>
+
+<button id="save" disabled>Simpan Pengaturan</button>
+<p id="status" role="status"></p>
+<a href="menu.html">Kembali ke Menu</a>
+</main>
+
+<script>
+"use strict";
+
+const RELEASE_READY = false;
+const firebaseConfig = {"apiKey":"AIzaSyDU2rk0rIF-sos_Sj7C5IMM9dU8z8p_VJM","authDomain":"boby-apps-project.firebaseapp.com","projectId":"boby-apps-project","storageBucket":"boby-apps-project.appspot.com","messagingSenderId":"125984859692","appId":"1:125984859692:web:09f75df5d2e4b6e3bcd389"};
+const el = id => document.getElementById(id);
+
+if (!RELEASE_READY) {
+    el("status").textContent =
+        "Pengaturan privasi QR belum diaktifkan.";
+} else {
+    firebase.initializeApp(firebaseConfig);
+
+    const auth = firebase.auth();
+    const db = firebase.firestore();
+
+    let current = null;
+
+    auth.onAuthStateChanged(async user => {
+        current = null;
+        el("save").disabled = true;
+        el("details").disabled = true;
+        el("friends").disabled = true;
+
+        if (!user || user.isAnonymous) {
+            el("status").textContent = "Silakan login ke SIPAPUA.";
+            return;
+        }
+
+        try {
+            const acquire = SIPAPUA_APP_CHECK.prepare(firebase);
+            await acquire();
+
+            const profileRef = db.collection("users").doc(user.uid);
+            const prefRef = db.collection("qr_friend_preferences").doc(user.uid);
+
+            const [profile, pref] = await Promise.all([
+                profileRef.get({source:"server"}),
+                prefRef.get({source:"server"})
+            ]);
+
+            if (auth.currentUser !== user) return;
+
+            if (!profile.exists || profile.get("uid") !== user.uid) {
+                throw new Error("profile unavailable");
+            }
+
+            const active = profile.get("status_akun") === "Aktif";
+
+            el("details").checked =
+                profile.get("qr_card_share_details") === true;
+
+            el("friends").checked =
+                pref.exists && pref.get("allowQrIntroductions") === true;
+
+            current = {user, profileRef, prefRef, active};
+
+            el("details").disabled = false;
+            el("friends").disabled = false;
+            el("save").disabled = false;
+
+            el("status").textContent = active
+                ? "Anda dapat mengubah izin kapan saja."
+                : "Akun belum aktif. Anda hanya dapat menonaktifkan izin.";
+        } catch {
+            el("status").textContent =
+                "Pengaturan privasi tidak dapat dimuat.";
+        }
+    });
+
+    el("save").onclick = async () => {
+        const session = current;
+
+        if (!session || auth.currentUser !== session.user) return;
+
+        const details = el("details").checked;
+        const friends = el("friends").checked;
+
+        if (!session.active && (details || friends)) {
+            el("status").textContent =
+                "Akun harus aktif untuk mengizinkan berbagi.";
+            return;
+        }
+
+        el("save").disabled = true;
+
+        try {
+            const batch = db.batch();
+
+            batch.update(session.profileRef, {
+                qr_card_share_details: details
+            });
+
+            batch.set(session.prefRef, {
+                allowQrIntroductions: friends
+            }, {merge:true});
+
+            await batch.commit();
+
+            if (current === session && auth.currentUser === session.user) {
+                el("status").textContent = "Pengaturan berhasil disimpan.";
+            }
+        } catch {
+            el("status").textContent =
+                "Pengaturan gagal disimpan.";
+        } finally {
+            if (current === session && auth.currentUser === session.user) {
+                el("save").disabled = false;
+            }
+        }
+    };
+}
+</script>
+</body>
+</html>

@@ -43,18 +43,26 @@
         const auth = firebase.auth();
         const user = await restoredUser(auth);
         if (!user || user.isAnonymous) throw new Error("Silakan masuk dengan akun SIPAPUA.");
-        const acquireAppCheck = root.SIPAPUA_APP_CHECK.prepare(firebase);
-        await acquireAppCheck();
-        if (auth.currentUser !== user) throw new Error("Sesi berubah. Masuk kembali.");
-        const result = await firebase.app().functions("asia-southeast2").httpsCallable(name)(data);
-        if (auth.currentUser !== user) throw new Error("Sesi berubah. Masuk kembali.");
-        return result.data;
+                if (!root.SIPAPUA_QR_HTTP ||
+            !root.SIPAPUA_QR_LIMITED_APP_CHECK) {
+            throw new Error("Layanan QR sedang dimuat.");
+        }
+        return root.SIPAPUA_QR_HTTP.call(
+            name, data, firebase, auth, user, paused, message
+        );
     }
 
     function render(box, card, size) {
-        if (!validToken(card.token) || !(card.expiresAt > Date.now())) throw new Error("QR kartu kedaluwarsa.");
         box.textContent = "";
-        new root.QRCode(box, {
+        if (!validToken(card?.token) || !Number.isFinite(card.expiresAt)) {
+            throw new Error("QR kartu tidak valid.");
+        }
+        if (card.expiresAt <= Date.now()) throw new Error("QR kartu kedaluwarsa.");
+        if (typeof root.QRCode !== "function" || !root.QRCode.CorrectLevel) {
+            throw new Error("Pustaka QR tidak dapat dimuat. Muat ulang halaman.");
+        }
+        const image = box.ownerDocument.createElement("div");
+        new root.QRCode(image, {
             text: prefix + card.token,
             width: size,
             height: size,
@@ -62,7 +70,11 @@
             colorLight: "#ffffff",
             correctLevel: root.QRCode.CorrectLevel.M
         });
-        const image = box.firstChild;
+        // QRCode.js sets the container title to the encoded payload.
+        image.removeAttribute("title");
+        if (!image.firstChild) throw new Error("Gambar QR kartu tidak dapat dibuat.");
+        if (card.expiresAt <= Date.now()) throw new Error("QR kartu kedaluwarsa.");
+        box.appendChild(image);
         root.setTimeout(() => {
             if (box.firstChild === image) box.textContent = "QR kedaluwarsa. Buka kembali kartu digital.";
         }, card.expiresAt - Date.now());
