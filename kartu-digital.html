@@ -151,26 +151,61 @@
     transform-origin: center center;
 }
 </style>
+<style id="production-card-responsive">
+html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #242424;
+}
+
+#cardModal {
+    background: #242424;
+    overflow: hidden;
+    padding: 0;
+}
+
+.card-dialog {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 528px;
+    max-width: none;
+    margin: 0;
+    transform-origin: center center;
+    transform: translate(-50%, -50%);
+}
+
+.card-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 10px;
+}
+
+.card-controls .close-modal {
+    margin: 0;
+}
+
+.card-controls .privacy-link {
+    color: white;
+    font-size: 15px;
+    text-decoration: none;
+}
+</style>
 </head>
 <body>
 
-    <a href="index.html">Kembali ke menu staging</a><div class="menu-icons">
-        <div class="icon-btn" onclick="bukaKartuDigital()">
-            <i class="fas fa-id-card"></i> 
-        </div>
-        <div class="icon-btn">
-            <i class="fas fa-envelope"></i> 
-        </div>
-    </div>
-
     <div id="cardModal" class="modal-overlay">
         <div class="card-dialog">
-            <a href="qr-privacy.html" style="position:absolute;top:-40px;left:0;color:white;font-size:15px;text-decoration:none">Privasi QR</a>
+            <div class="card-controls"><a href="qr-privacy.html" class="privacy-link">Privasi QR</a>
 <button type="button" class="close-modal" onclick="closeDigitalCard()">
                 <i class="fas fa-times"></i> Tutup
             </button>
-            
-            <div class="digital-card" id="digitalCardArea">
+</div>
+<div class="digital-card" id="digitalCardArea">
                 <img src="qr-assets/logo_pondok.png" class="card-logo" onerror="this.src='https://via.placeholder.com/50'">
                 
                 <div class="card-title">KARTU DIGITAL ANGGOTA</div>
@@ -210,7 +245,49 @@
     if (!firebase.apps.length) { firebase.initializeApp(firebaseConfig); }
         let cardRequest = 0;
         let cardIssuance;
-        async function bukaKartuDigital() {
+        async function fillOwnerJemaat(request, user) {
+    const auth = firebase.auth();
+
+    if (!user || user.isAnonymous || auth.currentUser !== user) {
+        return;
+    }
+
+    try {
+        const acquire = SIPAPUA_APP_CHECK.prepare(firebase);
+        await acquire();
+
+        if (request !== cardRequest || auth.currentUser !== user) {
+            return;
+        }
+
+        const profile = await firebase.firestore()
+            .collection("users")
+            .doc(user.uid)
+            .get({source: "server"});
+
+        if (
+            request !== cardRequest ||
+            auth.currentUser !== user ||
+            !profile.exists ||
+            profile.get("uid") !== user.uid ||
+            profile.get("status_akun") !== "Aktif"
+        ) {
+            return;
+        }
+
+        const value = profile.get("lokasi_berjemaat") ||
+                      profile.get("wilayah");
+
+        if (typeof value === "string" && value.trim()) {
+            document.getElementById("d-jemaat").textContent =
+                value.trim().slice(0, 120);
+        }
+    } catch {
+        // Keep the QR functional if optional owner data is unavailable.
+    }
+}
+
+async function bukaKartuDigital() {
             const modal = document.getElementById('cardModal');
             if (modal.style.display === 'flex') return;
             const request = ++cardRequest;
@@ -235,7 +312,17 @@
                 name.textContent = card.profile.nama || "-";
                 document.getElementById('d-nij').textContent = card.profile.nij;
                 document.getElementById('d-komsel').textContent = card.profile.komsel || "-";
-                document.getElementById('d-jemaat').textContent = card.profile.lokasi_berjemaat || "-";
+                const jemaat = card.profile.lokasi_berjemaat ||
+                               card.profile.details?.lokasi_berjemaat;
+
+                document.getElementById("d-jemaat").textContent =
+                    typeof jemaat === "string" && jemaat.trim()
+                        ? jemaat.trim()
+                        : "-";
+
+                if (!jemaat || !String(jemaat).trim()) {
+                    void fillOwnerJemaat(request, firebase.auth().currentUser);
+                }
                 SIPAPUA_MEMBER_CARD.render(qrBox, card, 160);
 const countdown = document.createElement("p");
 countdown.style.cssText = "text-align:center;color:white;font-weight:bold;";
@@ -276,10 +363,34 @@ tick();
 
 <script id="production-card-entry">
 window.addEventListener("DOMContentLoaded", () => {
-    const fromMenu =
-        new URLSearchParams(location.search).get("from") === "menu";
 
-    if (!fromMenu) return;
+    const modal = document.getElementById("cardModal");
+    const dialog = modal.querySelector(".card-dialog");
+
+    function fitCard() {
+        const width = dialog.offsetWidth;
+        const height = dialog.offsetHeight;
+
+        if (!width || !height) return;
+
+        const portrait = window.matchMedia(
+            "(orientation: portrait) and (max-width: 900px)"
+        ).matches;
+
+        const availableWidth = Math.max(1, modal.clientWidth - 24);
+        const availableHeight = Math.max(1, modal.clientHeight - 24);
+
+        const scale = Math.min(
+            portrait ? availableHeight / width : availableWidth / width,
+            portrait ? availableWidth / height : availableHeight / height,
+            1.5
+        );
+
+        dialog.style.transform =
+            "translate(-50%, -50%) rotate(" +
+            (portrait ? 90 : 0) +
+            "deg) scale(" + scale + ")";
+    }
 
     const close = window.closeDigitalCard;
 
@@ -288,7 +399,20 @@ window.addEventListener("DOMContentLoaded", () => {
         window.location.replace("menu.html");
     };
 
+    window.addEventListener("resize", fitCard);
+    window.addEventListener("orientationchange", fitCard);
+
+    if (window.visualViewport) {
+        window.visualViewport.addEventListener("resize", fitCard);
+    }
+
+    if (typeof ResizeObserver === "function") {
+        const observer = new ResizeObserver(fitCard);
+        observer.observe(dialog);
+    }
+
     void bukaKartuDigital();
+    requestAnimationFrame(fitCard);
 });
 </script>
 </body>
