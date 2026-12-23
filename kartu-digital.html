@@ -34,18 +34,30 @@
             top: 0; left: 0; width: 100%; height: 100%;
             background: rgba(0,0,0,0.85);
             z-index: 9999;
-            justify-content: center;
-            align-items: center;
+            box-sizing: border-box;
+            padding: 12px;
+            overflow: auto;
+        }
+
+        .card-dialog {
+            width: min(100%, 528px);
+            margin: auto;
         }
 
         /* DESAIN KARTU DIGITAL (RASIO ATM) */
         .digital-card {
-            width: 380px;
-            height: 230px;
+            box-sizing: border-box;
+            aspect-ratio: 422 / 272;
             background: linear-gradient(135deg, #f1c40f 0%, #d4af37 50%, #b8860b 100%);
             border-radius: 15px;
             position: relative;
-            padding: 20px;
+            padding: clamp(14px, 4vw, 25px);
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) min(36%, 164px);
+            grid-template-areas: "title logo" "info qr" "nij nij";
+            align-items: center;
+            gap: clamp(8px, 2vw, 14px);
+            overflow-wrap: anywhere;
             box-shadow: 0 10px 30px rgba(0,0,0,0.5);
             color: #fff;
             overflow: hidden;
@@ -63,75 +75,86 @@
         }
 
         .card-logo {
-            position: absolute;
-            top: 15px;
-            right: 15px;
-            width: 50px;
-            height: 50px;
+            grid-area: logo;
+            justify-self: center;
+            width: clamp(38px, 10vw, 62px);
+            aspect-ratio: 1;
             object-fit: contain;
             filter: drop-shadow(0 2px 4px rgba(0,0,0,0.2));
         }
 
         .card-title {
-            font-size: 14px;
+            grid-area: title;
+            font-size: clamp(14px, 3.5vw, 18px);
             font-weight: bold;
-            margin-bottom: 20px;
             text-shadow: 1px 1px 2px rgba(0,0,0,0.3);
             color: #003366; 
         }
 
         .card-info {
-            margin-top: 10px;
+            grid-area: info;
         }
 
         .info-label {
-            font-size: 9px;
+            font-size: 11px;
             text-transform: uppercase;
             color: rgba(255,255,255,0.8);
-            margin-bottom: -2px;
         }
 
         .info-value {
-            font-size: 13px;
+            font-size: clamp(13px, 3.5vw, 17px);
             font-weight: bold;
             margin-bottom: 8px;
             text-shadow: 1px 1px 1px rgba(0,0,0,0.2);
         }
 
         .card-nij {
-            position: absolute;
-            bottom: 25px;
-            left: 20px;
+            grid-area: nij;
             font-family: 'Courier Prime', monospace;
-            font-size: 18px; /* Ukuran font disesuaikan agar NIJ panjang tidak terpotong */
+            font-size: clamp(15px, 4vw, 22px);
             letter-spacing: 1px;
             color: #fff;
             text-shadow: 2px 2px 2px rgba(0,0,0,0.5);
         }
 
         .card-qr {
-            position: absolute;
-            bottom: 20px;
-            right: 20px;
+            grid-area: qr;
+            color: #003366;
             background: white;
-            padding: 5px;
+            padding: 12%;
+            font-size: 12px;
+            line-height: 1.4;
             border-radius: 5px;
             box-shadow: 0 4px 8px rgba(0,0,0,0.2);
         }
 
+        .card-qr canvas,
+        .card-qr img {
+            max-width: 100%;
+            height: auto;
+            vertical-align: middle;
+        }
+
         .close-modal {
-            position: absolute;
-            top: -40px;
-            right: 0;
+            display: block;
+            margin: 0 0 8px auto;
+            border: 0;
+            background: transparent;
             color: white;
             font-size: 20px;
             cursor: pointer;
         }
     </style>
+<style id="step19-logo-enlargement">
+.card-logo {
+    scale: 1.6;
+    transform-origin: center center;
+}
+</style>
 </head>
 <body>
 
-    <div class="menu-icons">
+    <a href="index.html">Kembali ke menu staging</a><div class="menu-icons">
         <div class="icon-btn" onclick="bukaKartuDigital()">
             <i class="fas fa-id-card"></i> 
         </div>
@@ -141,13 +164,14 @@
     </div>
 
     <div id="cardModal" class="modal-overlay">
-        <div style="position: relative;">
-            <div class="close-modal" onclick="closeDigitalCard()">
+        <div class="card-dialog">
+            <a href="qr-privacy.html" style="position:absolute;top:-40px;left:0;color:white;font-size:15px;text-decoration:none">Privasi QR</a>
+<button type="button" class="close-modal" onclick="closeDigitalCard()">
                 <i class="fas fa-times"></i> Tutup
-            </div>
+            </button>
             
             <div class="digital-card" id="digitalCardArea">
-                <img src="logo_pondok.png" class="card-logo" onerror="this.src='https://via.placeholder.com/50'">
+                <img src="qr-assets/logo_pondok.png" class="card-logo" onerror="this.src='https://via.placeholder.com/50'">
                 
                 <div class="card-title">KARTU DIGITAL ANGGOTA</div>
                 
@@ -164,7 +188,7 @@
 
                 <div class="card-nij" id="d-nij">0000 0000 0000</div>
 
-                <div class="card-qr" id="qrcode"></div>
+                <div class="card-qr" id="qrcode" aria-live="polite"></div>
             </div>
         </div>
     </div>
@@ -176,22 +200,20 @@
 <script src="https://www.gstatic.com/firebasejs/12.18.0/firebase-app-check-compat.js"></script>
 <script src="sipapua-app-check.js"></script>
 <script src="sipapua-maintenance.js"></script>
+<script type="module" src="qr-runtime/bootstrap.mjs"></script>
+<script src="qr-runtime/sipapua-qr-http.js"></script>
 <script src="sipapua-member-card.js"></script>
 
     <script>
-    const firebaseConfig = {
-        apiKey: "AIzaSyDU2rk0rIF-sos_Sj7C5IMM9dU8z8p_VJM",
-        authDomain: "boby-apps-project.firebaseapp.com",
-        projectId: "boby-apps-project",
-        storageBucket: "boby-apps-project.appspot.com",
-        messagingSenderId: "125984859692",
-        appId: "1:125984859692:web:09f75df5d2e4b6e3bcd389"
-    };
+    const firebaseConfig = {"apiKey":"AIzaSyDU2rk0rIF-sos_Sj7C5IMM9dU8z8p_VJM","authDomain":"boby-apps-project.firebaseapp.com","projectId":"boby-apps-project","storageBucket":"boby-apps-project.appspot.com","messagingSenderId":"125984859692","appId":"1:125984859692:web:09f75df5d2e4b6e3bcd389"};
 
     if (!firebase.apps.length) { firebase.initializeApp(firebaseConfig); }
+        let cardRequest = 0;
+        let cardIssuance;
         async function bukaKartuDigital() {
             const modal = document.getElementById('cardModal');
             if (modal.style.display === 'flex') return;
+            const request = ++cardRequest;
             const qrBox = document.getElementById("qrcode");
             const name = document.getElementById('d-nama');
             name.textContent = "-";
@@ -203,19 +225,44 @@
             if (SIPAPUA_MEMBER_CARD.paused()) return;
 
             try {
-                const card = await SIPAPUA_MEMBER_CARD.call("getMyCardToken", {});
+                // Reopening the modal while issuance is pending must not
+                // discard the first response and hit the issuance cooldown.
+                cardIssuance ??= SIPAPUA_MEMBER_CARD.call("getMyCardToken", {}).finally(() => {
+                    cardIssuance = undefined;
+                });
+                const card = await cardIssuance;
+                if (request !== cardRequest) return;
                 name.textContent = card.profile.nama || "-";
                 document.getElementById('d-nij').textContent = card.profile.nij;
                 document.getElementById('d-komsel').textContent = card.profile.komsel || "-";
                 document.getElementById('d-jemaat').textContent = card.profile.lokasi_berjemaat || "-";
-                SIPAPUA_MEMBER_CARD.render(qrBox, card, 80);
+                SIPAPUA_MEMBER_CARD.render(qrBox, card, 160);
+const countdown = document.createElement("p");
+countdown.style.cssText = "text-align:center;color:white;font-weight:bold;";
+document.querySelector(".card-dialog").appendChild(countdown);
+const tick = () => {
+    if (request !== cardRequest) {
+        countdown.remove();
+        return;
+    }
+    const seconds = Math.max(0, Math.ceil((card.expiresAt-Date.now())/1000));
+    countdown.textContent = seconds
+        ? "QR berlaku " + Math.floor(seconds/60) + ":" + String(seconds%60).padStart(2,"0")
+        : "QR kedaluwarsa. Tutup dan buka kembali kartu.";
+    if (seconds) setTimeout(tick,1000);
+};
+tick();
             } catch (error) {
-                qrBox.textContent = error.message || "QR kartu tidak tersedia.";
+                if (request === cardRequest) {
+                    qrBox.textContent = error.message || "QR kartu tidak tersedia.";
+                }
             }
         }
 
         function closeDigitalCard() {
+            ++cardRequest;
             document.getElementById('cardModal').style.display = 'none';
+            document.getElementById('qrcode').textContent = "";
         }
 
         // Menutup modal jika klik area hitam (overlay)
@@ -227,5 +274,22 @@
         }
     </script>
 
+<script id="production-card-entry">
+window.addEventListener("DOMContentLoaded", () => {
+    const fromMenu =
+        new URLSearchParams(location.search).get("from") === "menu";
+
+    if (!fromMenu) return;
+
+    const close = window.closeDigitalCard;
+
+    window.closeDigitalCard = function (...args) {
+        close.apply(this, args);
+        window.location.replace("menu.html");
+    };
+
+    void bukaKartuDigital();
+});
+</script>
 </body>
 </html>
