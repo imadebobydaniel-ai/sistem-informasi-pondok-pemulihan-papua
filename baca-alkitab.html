@@ -122,7 +122,7 @@
         <label class="check-item"><input type="checkbox" id="check2" onchange="validasiTombol()"><span>Selesai Membaca Pasal Amsal</span></label>
     </div>
 
-    <p id="reporting-window-message" role="status" aria-live="polite" style="display:none; color:#9b1c1c; background:#fff1f1; border:1px solid #f1b7b7; border-radius:10px; padding:10px; font-size:13px; font-weight:bold;">Pelaporan harian dibuka pukul 00:01 WIT dan ditutup pukul 22:00 WIT.</p>
+    <p id="reporting-window-message" role="status" aria-live="polite" style="display:none; color:#9b1c1c; background:#fff1f1; border:1px solid #f1b7b7; border-radius:10px; padding:10px; font-size:13px; font-weight:bold;">Pelaporan Pembacaan Firman tersedia 24 jam setiap hari.</p>
     <button id="btnKirim" class="btn-kirim btn-disabled" disabled onclick="prosesLaporan()">KIRIM LAPORAN SEKARANG</button>
     <a href="menu.html" style="display: block; margin-top: 20px; text-decoration: none; color: var(--biru-bca); font-weight: bold; font-size: 13px;"><i class="fa-solid fa-house"></i> Kembali ke Menu Utama</a>
 </div>
@@ -258,7 +258,7 @@
         const totalSeconds = hour * 3600 + minute * 60 + second;
 
         return {
-            isOpen: totalSeconds >= 60 && totalSeconds < 22 * 3600,
+            isOpen: true,
             date: getWitDateString(date),
             hour,
             minute,
@@ -267,7 +267,7 @@
         };
     }
 
-    const REPORTING_WINDOW_MESSAGE = "Pelaporan harian dibuka pukul 00:01 WIT dan ditutup pukul 22:00 WIT.";
+    const REPORTING_WINDOW_MESSAGE = "Pelaporan Pembacaan Firman tersedia 24 jam setiap hari.";
     let isWitReportingOpen = false;
     let reportingWindowTimer = null;
 
@@ -279,14 +279,8 @@
         validasiTombol();
 
         if (reportingWindowTimer !== null) window.clearTimeout(reportingWindowTimer);
-        const openSeconds = 60;
-        const closeSeconds = 22 * 3600;
-        // Refresh at the next WIT calendar boundary; this is not a submit-relative cooldown.
-        const nextBoundary = isWitReportingOpen
-            ? closeSeconds
-            : state.totalSeconds < openSeconds
-                ? openSeconds
-                : 24 * 3600 + openSeconds;
+        // Refresh at midnight WIT.
+        const nextBoundary = 24 * 3600;
         const delay = Math.max(1, (nextBoundary - state.totalSeconds) * 1000 - now.getMilliseconds());
         reportingWindowTimer = window.setTimeout(refreshReportingWindowUi, delay);
     }

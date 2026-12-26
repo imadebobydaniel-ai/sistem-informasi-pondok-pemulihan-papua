@@ -790,6 +790,19 @@ service cloud.firestore {
         && p.tanggal == day && p.timestamp == request.time;
     }
 
+    function readingReportTimeMatches(p) {
+      let wit = request.time + duration.value(9, 'h');
+      let day = string(wit.year()) + '-' + reportTwoDigits(wit.month()) + '-' + reportTwoDigits(wit.day());
+      return p.tanggal == day && p.timestamp == request.time;
+    }
+
+    function validReadingReportOwner(p) {
+      return signedInMemberSession() && p.uid == request.auth.uid
+        && p.profile_id is string && p.profile_id.matches('^[^/]{1,128}$')
+        && p.nama is string && p.nama.size() > 0 && p.nama.size() <= 200
+        && reportProfileMatches(p) && readingReportTimeMatches(p);
+    }
+
     function reportProfileMatches(p) {
       let profile = get(/databases/$(database)/documents/users/$(p.profile_id)).data;
       let uid = profile.get('uid', '');
@@ -1101,7 +1114,7 @@ service cloud.firestore {
       return p.keys().hasOnly(['uid','profile_id','nama','email','jc','kitab','pasal_dari','pasal_sampai','pasal_utama_full',
           'pasal_hikmat','pasal_hikmat_nomor','tanggal','tanggal_str','timestamp','created_at',
           'kitab_extension','pasal_dari_ext','pasal_sampai_ext','pasal_extension'])
-        && validReportOwner(p) && id == dailyReportId(p, 'bacaan')
+        && validReadingReportOwner(p) && id == dailyReportId(p, 'bacaan')
         && p.tanggal_str == p.tanggal && p.email == request.auth.token.email && reportText(p.jc, 150)
         && p.created_at is int && p.created_at >= 0
         && validChapterRange(p.kitab, p.pasal_dari, p.pasal_sampai)
