@@ -93,6 +93,68 @@
             same(user);
             return {updated:true};
         }
+        function referencePaths(nij) {
+            const card=db.collection('family_reference_directory').doc(nij);
+            return {card,image:card.collection('images').doc('original'),
+                grant:db.collection('family_reference_grants').doc(nij)};
+        }
+        function withdraw(tx,paths) {
+            tx.delete(paths.image);
+            tx.delete(paths.card);
+            tx.delete(paths.grant);
+        }
+        // Only an explicit publish action may create a grant. Refresh never opts anyone in.
+        async function reference(profileId,action,expectedNij) {
+            const actor=auth.currentUser;
+            same(actor);
+            if(!['publish','refresh','revoke'].includes(action))throw new Error('Aksi tidak valid.');
+            return db.runTransaction(async tx=>{
+                const profile=await tx.get(db.collection('users').doc(profileId));
+                const p=profile.data();
+                const nij=action==='refresh' && expectedNij || p?.nij;
+                if(!nij || nij.includes('/'))throw new Error('NIJ tidak tersedia.');
+                const paths=referencePaths(nij);
+                const grant=await tx.get(paths.grant);
+                same(actor);
+                if(grant.exists && grant.data().profileId!==profileId)throw new Error('Identitas referensi berbeda.');
+                if(action==='revoke'){ withdraw(tx,paths); return false; }
+                if(!grant.exists && action==='refresh')return false;
+                const photo=p?.foto_profil||p?.fotoUrl||p?.photo_url;
+                const name=p?.nama_lengkap||p?.nama;
+                const eligible=p?.nij===nij && p.uid===profileId && p.status_akun==='Aktif'
+                    && typeof photo==='string' && photo.length<=850000
+                    && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(photo)
+                    && typeof name==='string' && name.length<=150 && /[A-Za-z]/.test(name) && !/[@0-9]/.test(name)
+                    && /^(abepura|sentani|doyo|ars[12]|arso [12])$/i.test(p.wilayah);
+                if(!eligible){
+                    if(grant.exists)withdraw(tx,paths);
+                    return false;
+                }
+                if(!grant.exists)tx.set(paths.grant,{profileId,publicSpouseAndChildren:true,actor:actor.uid,at:stamp()});
+                tx.set(paths.card,{nama:name,wilayah:p.wilayah});
+                tx.set(paths.image,{photo});
+                return true;
+            });
+        }
+        async function reconcileReferences() {
+            const actor=auth.currentUser;
+            let cursor,checked=0,failed=0;
+            const unresolved=[];
+            do {
+                same(actor);
+                let page=db.collection('family_reference_grants').orderBy('at').limit(10);
+                if(cursor)page=page.startAfter(cursor);
+                const {docs}=await page.get({source:'server'});
+                for(const doc of docs){
+                    same(actor);
+                    try { await reference(doc.data().profileId,'refresh',doc.id); }
+                    catch { failed++; unresolved.push(doc.id); }
+                    checked++;
+                }
+                cursor=docs.length===10 ? docs[9] : null;
+            } while(cursor);
+            return failed ? {checked,failed,unresolved} : {checked,failed};
+        }
         async function deleteProfiles(docIds){
             const user=auth.currentUser;same(user);
             if (!Array.isArray(docIds) || docIds.length < 1 || docIds.length > 4 ||
@@ -103,9 +165,13 @@
             const result = await db.runTransaction(async tx=>{
                 const refs=docIds.map(id=>db.collection('users').doc(id));
                 const profiles=await Promise.all(refs.map(ref=>tx.get(ref)));same(user);
+                const paths=profiles.map(p=>p.exists && p.data().nij ? referencePaths(p.data().nij) : null);
+                const grants=await Promise.all(paths.map(path=>path && tx.get(path.grant)));
+                same(user);
                 let deletedCount = 0;
                 for(let i=0;i<profiles.length;i++)if(profiles[i].exists){
                     deletedCount++;
+                    if(grants[i]?.data()?.profileId===docIds[i])withdraw(tx,paths[i]);
                     tx.delete(refs[i]);
                     const uid = profiles[i].data().uid;
                     // Rules distinguish an explicit null from a missing or empty UID.
@@ -118,7 +184,7 @@
             same(user);
             return result;
         }
-        return Object.freeze({ownProfile,status,activate,updateProfile,deleteProfiles});
+        return Object.freeze({ownProfile,status,activate,reference,reconcileReferences,updateProfile,deleteProfiles});
     }
     root.SIPAPUA_SPARK_MEMBER=Object.freeze({create});
     if(typeof module==='object'&&module.exports)module.exports=root.SIPAPUA_SPARK_MEMBER;

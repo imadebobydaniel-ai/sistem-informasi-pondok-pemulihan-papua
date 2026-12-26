@@ -345,6 +345,10 @@
             </select>
             <label><input type="checkbox" id="activation_identity_confirmed"> Saya telah memverifikasi identitas jemaat.</label>
             <button type="button" id="activate_existing_member" onclick="activateMemberFromExistingEditor()">Aktifkan dengan audit</button>
+            <div id="reference_actions" hidden>
+                <button type="button" id="publish_reference">Terbitkan referensi publik</button>
+                <button type="button" id="revoke_reference">Cabut referensi publik</button>
+            </div>
             <p id="existing_activation_result" role="status"></p>
         </div>
 
@@ -507,9 +511,24 @@
         const adminData = adminSnapshot.data() || {};
         const role = String(adminData.role || "").trim().toLowerCase();
         editAdminVerified = adminData.status === "active" && EDIT_ADMIN_ROLES.has(role);
+        document.getElementById('reference_actions').hidden = !(editAdminVerified && ['master','super_admin'].includes(role));
         return editAdminVerified;
     }
 
+    async function syncReference(action) {
+        if (!editAdminVerified) throw new Error('Akses ditolak.');
+        const service = window.SIPAPUA_SPARK_MEMBER.create(db,auth,()=>firebase.firestore.FieldValue.serverTimestamp());
+        return service.reference(userId,action);
+    }
+    for (const action of ['publish','revoke']) {
+        document.getElementById(action+'_reference').onclick = async () => {
+            if (action==='publish' && !confirm('Hanya jika izin publik sudah tercatat. Tampilkan nama, NIJ, wilayah dan foto tersimpan kepada siapa saja sebelum masuk untuk pasangan dan anak?')) return;
+            try {
+                const published = await syncReference(action);
+                alert(published ? 'Referensi diterbitkan.' : 'Referensi tidak diterbitkan.');
+            } catch (error) { alert((action==='revoke' ? 'Pencabutan belum dikonfirmasi. Referensi mungkin masih publik. Ulangi pencabutan dan periksa hasilnya. ' : 'Perubahan referensi gagal. ')+error.message); }
+        };
+    }
     let activationInFlight = null;
     let activationRevision = 0;
 
@@ -555,6 +574,8 @@
             }
             document.getElementById('activation_identity_confirmed').checked = false;
             result.textContent = 'Aktivasi dikonfirmasi backend melalui jalur audit. Status verifikasi email tidak diubah.';
+            try { await syncReference('refresh'); }
+            catch { result.textContent += ' Sinkronisasi referensi gagal. Periksa kembali referensi publik.'; }
         } catch (error) {
             result.textContent = 'Aktivasi belum dikonfirmasi: ' + error.message;
             throw error;
@@ -1885,6 +1906,8 @@ const emailNormalized = document.getElementById("email").value.trim().toLowerCas
             await saveExistingAccountStatus(updateData.status_akun);
             delete updateData.status_akun;
             await originalRegistrationService().updateProfile(userId, updateData);
+            try { await syncReference('refresh'); }
+            catch (error) { alert('Profil tersimpan. Sinkronisasi referensi gagal. Periksa atau cabut referensi. '+error.message); return; }
             alert("Data User Berhasil Diperbarui!");
             window.location.href = 'database-jemaat.html';
         } catch (error) {
