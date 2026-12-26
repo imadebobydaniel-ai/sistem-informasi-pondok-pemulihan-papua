@@ -79,13 +79,23 @@
                 const audit=db.collection('registration_audit').doc();
                 await db.runTransaction(async tx=>{
                     const current=await tx.get(ref);const snapshots=await Promise.all(claims.map(c=>tx.get(c)));same(user);
+                    await syncEdit(tx,docId,current.data(),normal);
                     const owner=current.data().uid||docId;
                     if(snapshots.some(c=>c.exists&&c.data().uid!==owner))throw new Error('Identitas sudah digunakan.');
                     for(let i=0;i<claims.length;i++)if(!snapshots[i].exists)tx.set(claims[i],{uid:owner,profileId:docId,createdAt:stamp()});
                     tx.update(ref,{...normal,lastContactAuditId:audit.id});
                     tx.set(audit,{action:'profile-contact-update',actorUid:user.uid,targetUid:owner,profileId:docId,createdAt:stamp()});
                 });
-            }else if(Object.keys(normal).length)await ref.update(normal);same(user);
+            }else if(Object.keys(normal).length) {
+                if(projected(normal))await db.runTransaction(async tx=>{
+                    const current=await tx.get(ref);
+                    await syncEdit(tx,docId,current.data(),normal);
+                    same(user);
+                    tx.update(ref,normal);
+                });
+                else await ref.update(normal);
+            }
+            same(user);
             if(children){
                 await ref.update({...family,anak:[],jumlah_anak:0});same(user);
                 for(let n=5;n<children.length+5;n+=5){const part=children.slice(0,n);await ref.update({anak:part,jumlah_anak:part.length});same(user);}
@@ -94,14 +104,22 @@
             return {updated:true};
         }
         function referencePaths(nij) {
-            const card=db.collection('family_reference_directory').doc(nij);
+            const card=db.collection('family_reference_directory_v2').doc(nij);
             return {card,image:card.collection('images').doc('original'),
-                grant:db.collection('family_reference_grants').doc(nij)};
+                grant:db.collection('family_reference_grants_v2').doc(nij)};
         }
         function withdraw(tx,paths) {
             tx.delete(paths.image);
             tx.delete(paths.card);
             tx.delete(paths.grant);
+        }
+        const projected=changes=>['nama','nama_lengkap','wilayah','foto_profil','fotoUrl','photo_url','status_akun'].some(k=>k in changes);
+        async function syncEdit(tx,id,before,changes){
+            if(!projected(changes)||typeof before.nij!=='string'||!before.nij||before.nij.includes('/')||before.uid!==id)return;
+            const paths=referencePaths(before.nij);
+            const grant=await tx.get(paths.grant);
+            if(grant.exists && grant.data().profileId===id)
+                project(tx,paths,{...before,...changes},id,before.nij,grant,auth.currentUser);
         }
         // Only an explicit publish action may create a grant. Refresh never opts anyone in.
         async function reference(profileId,action,expectedNij) {
@@ -117,24 +135,28 @@
                 const grant=await tx.get(paths.grant);
                 same(actor);
                 if(grant.exists && grant.data().profileId!==profileId)throw new Error('Identitas referensi berbeda.');
-                if(action==='revoke'){ withdraw(tx,paths); return false; }
+                if(action==='publish' && actor.uid!==profileId)throw new Error('Hanya pemilik profil.');
+                if(action==='revoke'){ if(grant.exists)withdraw(tx,paths); return false; }
                 if(!grant.exists && action==='refresh')return false;
-                const photo=p?.foto_profil||p?.fotoUrl||p?.photo_url;
-                const name=p?.nama_lengkap||p?.nama;
-                const eligible=p?.nij===nij && p.uid===profileId && p.status_akun==='Aktif'
-                    && typeof photo==='string' && photo.length<=850000
-                    && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(photo)
-                    && typeof name==='string' && name.length<=150 && /[A-Za-z]/.test(name) && !/[@0-9]/.test(name)
-                    && /^(abepura|sentani|doyo|ars[12]|arso [12])$/i.test(p.wilayah);
-                if(!eligible){
-                    if(grant.exists)withdraw(tx,paths);
-                    return false;
-                }
-                if(!grant.exists)tx.set(paths.grant,{profileId,publicSpouseAndChildren:true,actor:actor.uid,at:stamp()});
-                tx.set(paths.card,{nama:name,wilayah:p.wilayah});
-                tx.set(paths.image,{photo});
-                return true;
+                return project(tx,paths,p,profileId,nij,grant,actor);
             });
+        }
+        function project(tx,paths,p,profileId,nij,grant,actor){
+            const photo=p?.foto_profil||p?.fotoUrl||p?.photo_url;
+            const name=p?.nama_lengkap||p?.nama;
+            const eligible=p?.nij===nij && p.uid===profileId && p.status_akun==='Aktif'
+                && typeof photo==='string' && photo.length<=850000
+                && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(photo)
+                && typeof name==='string' && name.length<=150 && /[A-Za-z]/.test(name) && !/[@0-9]/.test(name)
+                && /^(abepura|sentani|doyo|ars[12]|arso [12])$/i.test(p.wilayah);
+            if(!eligible){
+                if(grant.exists)withdraw(tx,paths);
+                return false;
+            }
+            if(!grant.exists)tx.set(paths.grant,{profileId,publicFamily:true,actor:actor.uid,at:stamp()});
+            tx.set(paths.card,{nama:name,wilayah:p.wilayah});
+            tx.set(paths.image,{photo});
+            return true;
         }
         async function reconcileReferences() {
             const actor=auth.currentUser;
@@ -142,7 +164,7 @@
             const unresolved=[];
             do {
                 same(actor);
-                let page=db.collection('family_reference_grants').orderBy('at').limit(10);
+                let page=db.collection('family_reference_grants_v2').orderBy('at').limit(10);
                 if(cursor)page=page.startAfter(cursor);
                 const {docs}=await page.get({source:'server'});
                 for(const doc of docs){

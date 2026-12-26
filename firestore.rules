@@ -338,7 +338,7 @@ service cloud.firestore {
     // a matching append-only audit entry in the same atomic commit.
     // Do not call audit authorization from here: avoid circular rule evaluation.
     function profileDelete(profileId, before) {
-      return isActiveAdmin() && isAdminManager()
+      return isAdminManager()
         && get(/databases/$(database)/documents/nij_allocations/$(profileId)).data.nij == before.nij
         && !exists(/databases/$(database)/documents/registration_audit/$('profile-delete_' + profileId))
         && getAfter(/databases/$(database)/documents/registration_audit/$('profile-delete_' + profileId)).data == {
@@ -454,11 +454,106 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/registration_unique/$(sparkEmailKey(p.email))).data == {'uid':uid,'createdAt':request.time}
         && getAfter(/databases/$(database)/documents/registration_unique/$('phone_' + p.whatsapp_normalized)).data == {'uid':uid,'createdAt':request.time};
     }
+    // Public disclosure is separate from private family links and activation.
+    function referenceManager() {
+      return signedInMemberSession() && isAdminManager();
+    }
+    function grantPath(nij) {
+      return /databases/$(database)/documents/family_reference_grants_v2/$(nij);
+    }
+    function cardPath(nij) {
+      return /databases/$(database)/documents/family_reference_directory_v2/$(nij);
+    }
+    function imagePath(nij) {
+      return /databases/$(database)/documents/family_reference_directory_v2/$(nij)/images/original;
+    }
+    function referenceSource(nij, id) {
+      let p = getAfter(/databases/$(database)/documents/users/$(id)).data;
+      return nij.matches('NIJ-PPP-[A-Z0-9]+-[0-9]+-[0-9]{4}')
+        && p.nij == nij && p.status_akun == 'Aktif'
+        && p.uid == id
+        && get(/databases/$(database)/documents/nij_allocations/$(id)).data.nij == nij
+        && get(/databases/$(database)/documents/nij_allocations/$(id)).data.uid == id;
+    }
+    function referenceText(s) {
+      return s is string && s.size() <= 150 && s.matches('.*[A-Za-z].*')
+        && !s.matches('.*[@0-9].*');
+    }
+    function validReference(nij, id) {
+      let p = getAfter(/databases/$(database)/documents/users/$(id)).data;
+      let name = p.get('nama_lengkap','') != '' ? p.nama_lengkap : p.nama;
+      let region = p.wilayah;
+      let photo = p.get('foto_profil','') != '' ? p.foto_profil : p.get('fotoUrl',p.get('photo_url',''));
+      return referenceSource(nij,id)
+        && referenceText(name) && region is string && region.size() <= 150
+        && region.lower() in ['abepura','sentani','doyo','ars1','ars2','arso 1','arso 2']
+        && getAfter(cardPath(nij)).data == {'nama':name,'wilayah':region}
+        && photo is string && photo.size() <= 850000
+        && photo.matches('data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}')
+        && getAfter(imagePath(nij)).data == {'photo':photo};
+    }
+    function referenceOwner(nij) {
+      return signedInMemberSession()
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('nij','') == nij;
+    }
+    function canWithdraw(nij) {
+      return (referenceOwner(nij) && get(grantPath(nij)).data.profileId == request.auth.uid)
+        || referenceManager();
+    }
+    match /family_reference_grants_v2/{nij} {
+      allow get: if referenceOwner(nij) || isAdminWriter();
+      allow list: if referenceManager() && request.query.limit != null && request.query.limit <= 10;
+      allow create: if signedInMemberSession() && request.auth.uid == request.resource.data.profileId
+        && request.resource.data == {'profileId':request.resource.data.profileId,
+          'publicFamily':true,'actor':request.auth.uid,'at':request.time}
+        && request.resource.data.profileId.matches('[^/]{1,160}')
+        && validReference(nij,request.resource.data.profileId);
+      allow delete: if canWithdraw(nij) && !existsAfter(cardPath(nij)) && !existsAfter(imagePath(nij));
+    }
+    function publishReference(nij) {
+      let grant = getAfter(grantPath(nij)).data;
+      return signedInMemberSession() && (request.auth.uid == grant.profileId || isAdminWriter())
+        && grant.actor == grant.profileId && grant.publicFamily == true
+        && validReference(nij,grant.profileId);
+    }
+    match /family_reference_directory_v2/{nij} {
+      allow list: if request.query.limit != null && request.query.limit <= 10
+        && request.query.get('offset',0) == 0;
+      allow create, update: if publishReference(nij);
+      allow delete: if canWithdraw(nij) && !existsAfter(grantPath(nij));
+      match /images/original {
+        allow get: if true;
+        allow create, update: if publishReference(nij);
+        allow delete: if canWithdraw(nij) && !existsAfter(grantPath(nij));
+      }
+    }
+    // Projected edits must refresh both public documents or withdraw atomically.
+    function referenceConsistent(id) {
+      let nij = resource.data.get('nij','');
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(
+          ['nama','nama_lengkap','wilayah','foto_profil','fotoUrl','photo_url','status_akun','uid','nij'])
+        || !(nij is string) || nij == '' || nij.matches('.*[/].*') || !existsAfter(grantPath(nij))
+        || getAfter(grantPath(nij)).data.profileId != id || validReference(nij,id);
+    }
+    function referenceCleared(id) {
+      let nij = resource.data.nij;
+      return !existsAfter(grantPath(nij)) || getAfter(grantPath(nij)).data.profileId != id;
+    }
     match /users/{uid} {
       allow read: if ownsProfile(uid) || isActiveAdmin();
       allow create: if sparkNew(uid) && sparkProof(uid) && sparkNewFields(request.resource.data);
-      allow update: if safeProfileEdit(uid) || familyProfileEdit(uid) || (signedIn() && (contactProof(uid,resource.data,request.resource.data) || finalActivation(uid,resource.data,request.resource.data)));
-      allow delete: if profileDelete(uid,resource.data);
+      allow update: if referenceConsistent(uid) && profileChangeAllowed(uid);
+      allow delete: if referenceCleared(uid) && profileDelete(uid,resource.data);
+    }
+    function profileChangeAllowed(uid) {
+      let after = request.resource.data;
+      let keys = after.diff(resource.data).affectedKeys();
+      return keys.hasAny(['activation','initial_verification_status','status_akun'])
+        ? signedIn() && finalActivation(uid,resource.data,after)
+        : keys.hasAny(['email','email_normalized','whatsapp','whatsapp_normalized','lastContactAuditId'])
+          ? signedIn() && contactProof(uid,resource.data,after)
+          : keys.hasAny(['anak','jumlah_anak','nama_ayah','nama_ibu','orang_tua_berjemaat','wilayah_orang_tua'])
+            ? familyProfileEdit(uid) : safeProfileEdit(uid);
     }
     function ownsProfileSubcollection(uid) {
       return signedIn() && request.auth.uid == uid
@@ -505,7 +600,7 @@ service cloud.firestore {
             getAfter(/databases/$(database)/documents/users/$(request.resource.data.profileId)).data))
         ||
         (request.resource.data.get('action','') == 'profile-delete'
-          && isActiveAdmin() && isAdminManager()
+          && isAdminManager()
           && request.resource.data.keys().hasOnly(['action','actorUid','targetUid','profileId','createdAt'])
           && request.resource.data.keys().hasAll(['action','actorUid','targetUid','profileId','createdAt'])
           && request.resource.data.profileId is string
