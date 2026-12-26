@@ -605,6 +605,55 @@ service cloud.firestore {
       allow delete: if signedIn() && uid == request.auth.uid;
     }
 
+    function qrConsentOwner(uid) {
+      return request.auth != null
+        && request.auth.uid == uid
+        && request.auth.token.firebase.sign_in_provider == 'password';
+    }
+
+    function qrActiveMember(uid) {
+      let profile = get(/databases/$(database)/documents/users/$(uid)).data;
+      return profile.uid == uid
+        && profile.status_akun == 'Aktif';
+    }
+
+    match /users/{qrOwnerUid} {
+      allow update: if qrConsentOwner(qrOwnerUid)
+        && resource.data.uid == qrOwnerUid
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['qr_card_share_details'])
+        && request.resource.data.qr_card_share_details is bool
+        && (
+          request.resource.data.qr_card_share_details == false
+          || resource.data.status_akun == 'Aktif'
+        );
+    }
+
+    match /qr_friend_preferences/{uid} {
+      allow get: if qrConsentOwner(uid);
+      allow list: if false;
+
+      allow create: if qrConsentOwner(uid)
+        && request.resource.data.keys().hasOnly(['allowQrIntroductions'])
+        && request.resource.data.keys().hasAll(['allowQrIntroductions'])
+        && request.resource.data.allowQrIntroductions is bool
+        && (
+          request.resource.data.allowQrIntroductions == false
+          || qrActiveMember(uid)
+        );
+
+      allow update: if qrConsentOwner(uid)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['allowQrIntroductions'])
+        && request.resource.data.allowQrIntroductions is bool
+        && (
+          request.resource.data.allowQrIntroductions == false
+          || qrActiveMember(uid)
+        );
+
+      allow delete: if false;
+    }
+
     match /friend_requests/{requestId} {
       allow read: if signedIn()
         && (resource.data.fromUid == request.auth.uid
