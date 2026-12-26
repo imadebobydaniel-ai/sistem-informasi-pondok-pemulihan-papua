@@ -116,7 +116,7 @@
                 try {
                     const rows =
                         await window.SIPAPUA_FAMILY_DIRECTORY
-                            .search(query, purpose);
+                            .search(query, purpose, current);
 
                     if (!current()) return;
 

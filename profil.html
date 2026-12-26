@@ -634,6 +634,13 @@
                 </div>
             </section>
 
+            <section class="verse-card" id="family-consent" hidden>
+                <h3>Referensi keluarga publik</h3>
+                <p>Jika Anda mengizinkan, siapa saja tanpa masuk dapat mencari dan menyalin nama lengkap, NIJ, wilayah ibadah dan foto asli Anda untuk referensi ayah, ibu, pasangan dan anak. Perubahan profil ikut ditampilkan. Izin bersifat sukarela dan dapat dicabut di sini.</p>
+                <button type="button" id="family-allow">Izinkan publikasi</button>
+                <button type="button" id="family-stop">Cabut izin</button>
+                <p role="status" id="family-status"></p>
+            </section>
             <section class="verse-card">
                 <div class="verse-icon">
                     <i class="fas fa-cross"></i>
@@ -683,6 +690,30 @@
 
     const db = firebase.firestore();
     const auth = firebase.auth();
+    function familyConsent(snap) {
+        if (snap.id !== auth.currentUser?.uid || snap.data()?.uid !== snap.id || !snap.data().nij) return;
+        const service = window.SIPAPUA_SPARK_MEMBER.create(db,auth,()=>firebase.firestore.FieldValue.serverTimestamp());
+        const allow = document.getElementById('family-allow');
+        const stop = document.getElementById('family-stop');
+        const status = document.getElementById('family-status');
+        document.getElementById('family-consent').hidden = false;
+        async function change(action) {
+            allow.disabled = stop.disabled = true;
+            try {
+                const visible = await service.reference(snap.id,action);
+                status.textContent = visible ? 'Referensi Anda dipublikasikan.' :
+                    action === 'publish' ? 'Belum diterbitkan. Periksa status aktif, nama, wilayah dan foto profil.' : 'Referensi Anda tidak dipublikasikan.';
+                allow.disabled = visible;
+                stop.disabled = !visible;
+            } catch {
+                status.textContent = 'Status publikasi belum terkonfirmasi. Silakan coba lagi.';
+                allow.disabled = stop.disabled = false;
+            }
+        }
+        allow.onclick = () => change('publish');
+        stop.onclick = () => change('revoke');
+        change('refresh');
+    }
     const debug = document.getElementById("debug-msg");
 
     let currentProfileUser = null;
@@ -969,6 +1000,7 @@
              * langsung ambil users/{Firebase UID}
              */
             let snap = await window.SIPAPUA_MEMBER_SESSION.create(firebase).ownProfile();
+            familyConsent(snap);
 
             /*
              * COMPATIBILITY FALLBACK:
