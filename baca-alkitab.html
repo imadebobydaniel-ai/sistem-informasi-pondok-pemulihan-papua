@@ -109,6 +109,35 @@
         </div>
     </div>
 
+
+    <div class="target-box" id="card-mazmur"
+         style="background:linear-gradient(135deg,#eaf7ef,#ffffff);border-left:5px solid #15803d;">
+        <label class="label-pasal" style="color:#15803d;">
+            <i class="fa-solid fa-music"></i> Pasal Mazmur
+        </label>
+        <p style="font-size:12px;color:#166534;font-weight:bold;">
+            Khusus Team Praise and Worship
+        </p>
+        <div class="dropdown-row">
+            <div class="dropdown-col">
+                <span class="sub-label">KITAB:</span>
+                <select disabled><option>Mazmur</option></select>
+            </div>
+            <div class="dropdown-col">
+                <span class="sub-label">PASAL OTOMATIS:</span>
+                <input id="pasal-mazmur" type="number" readonly
+                       style="width:100%;box-sizing:border-box;padding:10px;border:1px solid #ddd;border-radius:10px;font-weight:bold;">
+            </div>
+        </div>
+        <label class="check-item">
+            <input type="checkbox" id="checkMazmur">
+            <span>Selesai Membaca Pasal Mazmur</span>
+        </label>
+        <small style="color:#166534;">
+            Bacaan tambahan opsional sesuai tanggal WIT.
+        </small>
+    </div>
+
     <div class="hikmat-box">
         <label class="label-pasal">Pasal Hikmat:</label>
         <div class="dropdown-row">
@@ -244,6 +273,24 @@
         return `${year}-${month}-${day}`;
     }
 
+
+    let mazmurDate = "";
+
+    function mazmurChapter(date) {
+        return Number(date.slice(-2));
+    }
+
+    function syncMazmurDate(date) {
+        const changed = mazmurDate !== date;
+        if (changed) {
+            document.getElementById("checkMazmur").checked = false;
+            mazmurDate = date;
+        }
+        document.getElementById("pasal-mazmur").value =
+            mazmurChapter(date);
+        return changed;
+    }
+
     function getWitReportingState(date = new Date()) {
         const parts = new Intl.DateTimeFormat("en-US", {
             timeZone: "Asia/Jayapura",
@@ -275,6 +322,15 @@
         const now = new Date();
         const state = getWitReportingState(now);
         isWitReportingOpen = state.isOpen;
+        syncMazmurDate(state.date);
+        document.getElementById("current-date").innerText =
+            now.toLocaleDateString("id-ID", {
+                timeZone: "Asia/Jayapura",
+                weekday: "long",
+                year: "numeric",
+                month: "long",
+                day: "numeric"
+            });
         document.getElementById("reporting-window-message").style.display = isWitReportingOpen ? "none" : "block";
         validasiTombol();
 
@@ -342,6 +398,21 @@
             Object.assign(draft, {pasal_extension: extra.text, kitab_extension: extra.book,
                 pasal_dari_ext: extra.from, pasal_sampai_ext: extra.to});
         }
+        const wasChecked =
+            document.getElementById("checkMazmur").checked;
+
+        if (syncMazmurDate(date) && wasChecked) {
+            throw new Error(
+                "Tanggal WIT telah berganti. Periksa bacaan Mazmur hari ini."
+            );
+        }
+
+        if (document.getElementById("checkMazmur").checked) {
+            const chapter = mazmurChapter(date);
+            draft.pasal_mazmur = `Mazmur ${chapter}`;
+            draft.pasal_mazmur_nomor = chapter;
+        }
+
         return draft;
     }
 
