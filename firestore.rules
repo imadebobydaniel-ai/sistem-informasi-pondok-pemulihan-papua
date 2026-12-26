@@ -454,11 +454,79 @@ service cloud.firestore {
         && getAfter(/databases/$(database)/documents/registration_unique/$(sparkEmailKey(p.email))).data == {'uid':uid,'createdAt':request.time}
         && getAfter(/databases/$(database)/documents/registration_unique/$('phone_' + p.whatsapp_normalized)).data == {'uid':uid,'createdAt':request.time};
     }
+    // Public disclosure is separate from private family links and activation.
+    function referenceManager() {
+      return signedInMemberSession() && isAdminManager();
+    }
+    function grantPath(nij) {
+      return /databases/$(database)/documents/family_reference_grants/$(nij);
+    }
+    function cardPath(nij) {
+      return /databases/$(database)/documents/family_reference_directory/$(nij);
+    }
+    function imagePath(nij) {
+      return /databases/$(database)/documents/family_reference_directory/$(nij)/images/original;
+    }
+    function referenceSource(nij, id) {
+      let p = getAfter(/databases/$(database)/documents/users/$(id)).data;
+      return nij.matches('NIJ-PPP-[A-Z0-9]+-[0-9]+-[0-9]{4}')
+        && p.nij == nij && p.status_akun == 'Aktif'
+        && p.uid == id
+        && get(/databases/$(database)/documents/nij_allocations/$(id)).data.nij == nij
+        && get(/databases/$(database)/documents/nij_allocations/$(id)).data.uid == id;
+    }
+    function referenceText(s) {
+      return s is string && s.size() <= 150 && s.matches('.*[A-Za-z].*')
+        && !s.matches('.*[@0-9].*');
+    }
+    function validReference(nij, id) {
+      let p = getAfter(/databases/$(database)/documents/users/$(id)).data;
+      let name = p.get('nama_lengkap','') != '' ? p.nama_lengkap : p.nama;
+      let region = p.wilayah;
+      let photo = p.get('foto_profil','') != '' ? p.foto_profil : p.get('fotoUrl',p.get('photo_url',''));
+      return referenceSource(nij,id)
+        && referenceText(name) && region is string && region.size() <= 150
+        && region.lower() in ['abepura','sentani','doyo','ars1','ars2','arso 1','arso 2']
+        && getAfter(cardPath(nij)).data == {'nama':name,'wilayah':region}
+        && photo is string && photo.size() <= 850000
+        && photo.matches('data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}')
+        && getAfter(imagePath(nij)).data == {'photo':photo};
+    }
+    match /family_reference_grants/{nij} {
+      allow get: if isAdminWriter();
+      allow list: if referenceManager() && request.query.limit != null && request.query.limit <= 10;
+      allow create: if referenceManager()
+        && request.resource.data == {'profileId':request.resource.data.profileId,
+          'publicSpouseAndChildren':true,'actor':request.auth.uid,'at':request.time}
+        && request.resource.data.profileId.matches('[^/]{1,160}')
+        && validReference(nij,request.resource.data.profileId);
+      allow delete: if referenceManager() && !existsAfter(cardPath(nij)) && !existsAfter(imagePath(nij));
+    }
+    function publishReference(nij) {
+      let grant = getAfter(grantPath(nij)).data;
+      return signedInMemberSession() && isAdminWriter() && grant.publicSpouseAndChildren == true
+        && validReference(nij,grant.profileId);
+    }
+    match /family_reference_directory/{nij} {
+      allow list: if request.query.limit != null && request.query.limit <= 10
+        && request.query.get('offset',0) == 0;
+      allow create, update: if publishReference(nij);
+      allow delete: if referenceManager() && !existsAfter(grantPath(nij));
+      match /images/original {
+        allow get: if true;
+        allow create, update: if publishReference(nij);
+        allow delete: if referenceManager() && !existsAfter(grantPath(nij));
+      }
+    }
+    function referenceCleared(id) {
+      let nij = resource.data.nij;
+      return !existsAfter(grantPath(nij)) || getAfter(grantPath(nij)).data.profileId != id;
+    }
     match /users/{uid} {
       allow read: if ownsProfile(uid) || isActiveAdmin();
       allow create: if sparkNew(uid) && sparkProof(uid) && sparkNewFields(request.resource.data);
       allow update: if safeProfileEdit(uid) || familyProfileEdit(uid) || (signedIn() && (contactProof(uid,resource.data,request.resource.data) || finalActivation(uid,resource.data,request.resource.data)));
-      allow delete: if profileDelete(uid,resource.data);
+      allow delete: if profileDelete(uid,resource.data) && referenceCleared(uid);
     }
     function ownsProfileSubcollection(uid) {
       return signedIn() && request.auth.uid == uid

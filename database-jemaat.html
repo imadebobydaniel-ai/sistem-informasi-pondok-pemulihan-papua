@@ -874,6 +874,7 @@
         </div>
     </section>
 
+    <button type="button" hidden id="syncReferences">Sinkronkan referensi publik yang diizinkan</button>
     <div id="actionMenu">
         <span style="font-size: 13px; font-weight: bold; margin-right: 20px;" id="selectedCount">0 Terpilih</span>
         <button class="btn-action" style="background: var(--danger);" onclick="bulkDelete()">Hapus Terpilih</button>
@@ -2603,6 +2604,17 @@ const firebaseConfig = {
                 }
             }
 
+            const sync = document.getElementById('syncReferences');
+            sync.hidden = !canDeleteAdminData();
+            sync.onclick = async () => {
+                sync.disabled = true;
+                try {
+                    const service = window.SIPAPUA_SPARK_MEMBER.create(db,auth,()=>firebase.firestore.FieldValue.serverTimestamp());
+                    const {checked,failed,unresolved} = await service.reconcileReferences();
+                    alert('Referensi diperiksa: '+checked+'. Gagal: '+failed+'.'+(failed ? ' Referensi mungkin masih publik. Periksa atau cabut NIJ: '+unresolved.join(', ') : ''));
+                } catch (error) { alert('Sinkronisasi terhenti. '+error.message); }
+                finally { sync.disabled = false; }
+            };
             bindFamilyNameActions();
             loadMembersRealtime();
             resetIdleTimer();
@@ -5256,8 +5268,8 @@ snapshot.forEach(doc => {
         let alreadyAbsent = 0;
         try {
             const registration = originalRegistrationService();
-            for (let start = 0; start < ids.length; start += 4) {
-                const group = ids.slice(start, start + 4);
+            for (let start = 0; start < ids.length; start += 2) {
+                const group = ids.slice(start, start + 2);
                 const result = await registration.deleteProfiles(group);
                 completed += group.length;
                 removed += result.deletedCount;
