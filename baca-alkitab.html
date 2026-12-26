@@ -109,6 +109,35 @@
         </div>
     </div>
 
+
+    <div class="target-box" id="card-mazmur"
+         style="background:linear-gradient(135deg,#eaf7ef,#ffffff);border-left:5px solid #15803d;">
+        <label class="label-pasal" style="color:#15803d;">
+            <i class="fa-solid fa-music"></i> Pasal Mazmur
+        </label>
+        <p style="font-size:12px;color:#166534;font-weight:bold;">
+            Khusus Team Praise and Worship
+        </p>
+        <div class="dropdown-row">
+            <div class="dropdown-col">
+                <span class="sub-label">KITAB:</span>
+                <select disabled><option>Mazmur</option></select>
+            </div>
+            <div class="dropdown-col">
+                <span class="sub-label">PASAL OTOMATIS:</span>
+                <input id="pasal-mazmur" type="number" readonly
+                       style="width:100%;box-sizing:border-box;padding:10px;border:1px solid #ddd;border-radius:10px;font-weight:bold;">
+            </div>
+        </div>
+        <label class="check-item">
+            <input type="checkbox" id="checkMazmur">
+            <span>Selesai Membaca Pasal Mazmur</span>
+        </label>
+        <small style="color:#166534;">
+            Bacaan tambahan opsional sesuai tanggal WIT.
+        </small>
+    </div>
+
     <div class="hikmat-box">
         <label class="label-pasal">Pasal Hikmat:</label>
         <div class="dropdown-row">
@@ -122,7 +151,7 @@
         <label class="check-item"><input type="checkbox" id="check2" onchange="validasiTombol()"><span>Selesai Membaca Pasal Amsal</span></label>
     </div>
 
-    <p id="reporting-window-message" role="status" aria-live="polite" style="display:none; color:#9b1c1c; background:#fff1f1; border:1px solid #f1b7b7; border-radius:10px; padding:10px; font-size:13px; font-weight:bold;">Pelaporan harian dibuka pukul 00:01 WIT dan ditutup pukul 22:00 WIT.</p>
+    <p id="reporting-window-message" role="status" aria-live="polite" style="display:none; color:#9b1c1c; background:#fff1f1; border:1px solid #f1b7b7; border-radius:10px; padding:10px; font-size:13px; font-weight:bold;">Pelaporan Pembacaan Firman tersedia 24 jam setiap hari.</p>
     <button id="btnKirim" class="btn-kirim btn-disabled" disabled onclick="prosesLaporan()">KIRIM LAPORAN SEKARANG</button>
     <a href="menu.html" style="display: block; margin-top: 20px; text-decoration: none; color: var(--biru-bca); font-weight: bold; font-size: 13px;"><i class="fa-solid fa-house"></i> Kembali ke Menu Utama</a>
 </div>
@@ -244,6 +273,24 @@
         return `${year}-${month}-${day}`;
     }
 
+
+    let mazmurDate = "";
+
+    function mazmurChapter(date) {
+        return Number(date.slice(-2));
+    }
+
+    function syncMazmurDate(date) {
+        const changed = mazmurDate !== date;
+        if (changed) {
+            document.getElementById("checkMazmur").checked = false;
+            mazmurDate = date;
+        }
+        document.getElementById("pasal-mazmur").value =
+            mazmurChapter(date);
+        return changed;
+    }
+
     function getWitReportingState(date = new Date()) {
         const parts = new Intl.DateTimeFormat("en-US", {
             timeZone: "Asia/Jayapura",
@@ -258,7 +305,7 @@
         const totalSeconds = hour * 3600 + minute * 60 + second;
 
         return {
-            isOpen: totalSeconds >= 60 && totalSeconds < 22 * 3600,
+            isOpen: true,
             date: getWitDateString(date),
             hour,
             minute,
@@ -267,7 +314,7 @@
         };
     }
 
-    const REPORTING_WINDOW_MESSAGE = "Pelaporan harian dibuka pukul 00:01 WIT dan ditutup pukul 22:00 WIT.";
+    const REPORTING_WINDOW_MESSAGE = "Pelaporan Pembacaan Firman tersedia 24 jam setiap hari.";
     let isWitReportingOpen = false;
     let reportingWindowTimer = null;
 
@@ -275,18 +322,21 @@
         const now = new Date();
         const state = getWitReportingState(now);
         isWitReportingOpen = state.isOpen;
+        syncMazmurDate(state.date);
+        document.getElementById("current-date").innerText =
+            now.toLocaleDateString("id-ID", {
+                timeZone: "Asia/Jayapura",
+                weekday: "long",
+                year: "numeric",
+                month: "long",
+                day: "numeric"
+            });
         document.getElementById("reporting-window-message").style.display = isWitReportingOpen ? "none" : "block";
         validasiTombol();
 
         if (reportingWindowTimer !== null) window.clearTimeout(reportingWindowTimer);
-        const openSeconds = 60;
-        const closeSeconds = 22 * 3600;
-        // Refresh at the next WIT calendar boundary; this is not a submit-relative cooldown.
-        const nextBoundary = isWitReportingOpen
-            ? closeSeconds
-            : state.totalSeconds < openSeconds
-                ? openSeconds
-                : 24 * 3600 + openSeconds;
+        // Refresh at midnight WIT.
+        const nextBoundary = 24 * 3600;
         const delay = Math.max(1, (nextBoundary - state.totalSeconds) * 1000 - now.getMilliseconds());
         reportingWindowTimer = window.setTimeout(refreshReportingWindowUi, delay);
     }
@@ -348,6 +398,21 @@
             Object.assign(draft, {pasal_extension: extra.text, kitab_extension: extra.book,
                 pasal_dari_ext: extra.from, pasal_sampai_ext: extra.to});
         }
+        const wasChecked =
+            document.getElementById("checkMazmur").checked;
+
+        if (syncMazmurDate(date) && wasChecked) {
+            throw new Error(
+                "Tanggal WIT telah berganti. Periksa bacaan Mazmur hari ini."
+            );
+        }
+
+        if (document.getElementById("checkMazmur").checked) {
+            const chapter = mazmurChapter(date);
+            draft.pasal_mazmur = `Mazmur ${chapter}`;
+            draft.pasal_mazmur_nomor = chapter;
+        }
+
         return draft;
     }
 
