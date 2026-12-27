@@ -11,8 +11,9 @@
         const query = normalize(value);
         if (query.length < 2 || query.length > 150) return [];
         if (root.requireRegistrationAppCheck) await root.requireRegistrationAppCheck();
-        const directory = root.firebase.firestore().collection("family_reference_directory_v2");
+        const directory = root.firebase.firestore().collection("family_reference_directory");
         const rows = [];
+        const parents = purpose === "ayah" || purpose === "ibu";
         let cursor;
         do {
             if (!current()) return [];
@@ -20,7 +21,10 @@
             if (cursor) page = page.startAfter(cursor);
             const {docs} = confirmed(await page.get({source:"server"}));
             for (const doc of docs) {
-                if (normalize(doc.data().nama).includes(query)) rows.push(doc);
+                const data = doc.data();
+                if (data.scope !== undefined && data.scope !== "family") continue;
+                if (parents && data.scope !== "family") continue;
+                if (normalize(data.nama).includes(query)) rows.push(doc);
                 if (rows.length === 10) break;
             }
             cursor = docs.length === 10 ? docs[9] : null;
