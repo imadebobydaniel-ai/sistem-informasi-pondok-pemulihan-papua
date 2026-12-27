@@ -24,9 +24,9 @@ const write=(path,d)=>({update:{name:base+'/'+path,fields:fields(d)}});
 const remove=path=>({delete:base+'/'+path});
 const commit=(writes,uid='manager',status)=>call(url+':commit','POST',{writes},uid,status);
 const query=(limit,status,offset=0)=>call(url+':runQuery','POST',{structuredQuery:{
-    from:[{collectionId:'family_reference_directory_v2'}],orderBy:[{field:{fieldPath:'nama'},direction:'ASCENDING'}],limit,offset}},null,status);
+    from:[{collectionId:'family_reference_directory'}],orderBy:[{field:{fieldPath:'nama'},direction:'ASCENDING'}],limit,offset}},null,status);
 const nij='NIJ-PPP-ABE-001-2026', photo='data:image/jpeg;base64,/9j/2Q==';
-const card='family_reference_directory_v2/'+nij, image=card+'/images/original', grant='family_reference_grants_v2/'+nij;
+const card='family_reference_directory/'+nij, image=card+'/images/original', grant='family_reference_grants/'+nij;
 const profile={uid:'target',nij,nama_lengkap:'Maria Senja',wilayah:'Abepura',status_akun:'Aktif',foto_profil:photo,email:'private@example.invalid'};
 const ref=path=>({path,async get(){const d=await call(url+"/"+path,"GET",undefined,actor.uid);return {exists:true,data:()=>Object.fromEntries(Object.entries(d.fields).map(([k,v])=>[k,Object.values(v)[0]]))}},collection:name=>collection(path+'/'+name)});
 const collection=name=>({
@@ -90,7 +90,7 @@ async function ui(){
             assert.equal(options.source,'server');
             const docs=(await query(10)).filter(r=>r.document).map(({document})=>({
                 id:document.name.split('/').at(-1),
-                data:()=>({nama:document.fields.nama.stringValue,wilayah:document.fields.wilayah.stringValue}),
+                data:()=>({nama:document.fields.nama.stringValue,wilayah:document.fields.wilayah.stringValue,scope:document.fields.scope?.stringValue}),
                 ref:{collection(key){assert.equal(key,'images');return {doc(id){
                     assert.equal(id,'original');return {async get(){
                         const value=await call(url+'/'+image,'GET');
@@ -106,7 +106,7 @@ async function ui(){
         MutationObserver:class {constructor(fn){scan=fn;} observe(){}},
         setTimeout:fn=>next=fn,clearTimeout:()=>{next=null;},
 
-        firebase:{firestore:()=>({collection(key){assert.equal(key,'family_reference_directory_v2');return directory}})}
+        firebase:{firestore:()=>({collection(key){assert.equal(key,'family_reference_directory');return directory}})}
     };
     ctx.window=ctx;
     vm.runInNewContext(read("sipapua-family-directory.js"),ctx);
@@ -152,13 +152,14 @@ async function main(){
     await call(host+'/emulator/v1/'+base,'DELETE',undefined,'owner');
     await commit([write('admin_users/manager',{status:'active',role:'master'}),write('admin_users/view',{status:'active',role:'viewer'}),
         write('users/target',profile),write('nij_allocations/target',{nij,uid:'target'})],'owner');
+    if(process.argv.includes('--transition')) return transitionChecks();
     if(process.argv.includes('--release')) return releaseChecks();
     for(const uid of [null,'target','view']) {
         await commit([write(card,{nama:'Maria Senja',wilayah:'Abepura'})],uid,403);
         await commit([write(grant,{profileId:'target'})],uid,403);
     }
     await call(url+'/users/target','GET',undefined,null,403);
-    await call(url+'/family_reference_directory/'+nij+'/images/original','GET',undefined,null,403);
+    await call(url+'/family_reference_directory_v2/'+nij+'/images/original','GET',undefined,null,403);
     await call(url+'/users','GET',undefined,null,403);
     await call(url+'/users/target','GET',undefined,'stranger',403);
     await query(11,403);await query(undefined,403);await query(10,403,1);
@@ -188,7 +189,7 @@ async function main(){
     const attempt=actor=>[
         {...write(grant,{profileId:'target',actor,publicFamily:true}),
             updateTransforms:[{fieldPath:'at',setToServerValue:'REQUEST_TIME'}]},
-        write(card,{nama:'Maria Senja',wilayah:'Abepura'}),write(image,{photo})];
+        write(card,{nama:'Maria Senja',wilayah:'Abepura',scope:'family'}),write(image,{photo})];
     await commit(attempt('target'),'target',403);
     await commit([write('users/target',profile)],'owner');
     for(const actor of ['manager','view'])await commit(attempt(actor),actor,403);
@@ -237,12 +238,12 @@ async function cohort(){
         limit(n){assert.equal(n,10);return this},
         startAfter(doc){this.after=doc;return this},
         async get(){
-            const structuredQuery={from:[{collectionId:'family_reference_directory_v2'}],
+            const structuredQuery={from:[{collectionId:'family_reference_directory'}],
                 orderBy:[{field:{fieldPath:'nama'},direction:'ASCENDING'},{field:{fieldPath:'__name__'},direction:'ASCENDING'}],limit:10};
             if(this.after)structuredQuery.startAt={before:false,values:[{stringValue:this.after.data().nama},{referenceValue:this.after.name}]};
             const rows=await call(url+':runQuery','POST',{structuredQuery});
             return {metadata,docs:rows.filter(r=>r.document).map(({document:d})=>({
-                name:d.name,id:d.name.split('/').at(-1),data:()=>({nama:d.fields.nama.stringValue,wilayah:d.fields.wilayah.stringValue}),
+                name:d.name,id:d.name.split('/').at(-1),data:()=>({nama:d.fields.nama.stringValue,wilayah:d.fields.wilayah.stringValue,scope:d.fields.scope?.stringValue}),
                 ref:{collection:()=>({doc:()=>({async get(){
                     const img=await call(host+'/v1/'+d.name+'/images/original','GET');
                     return {metadata,exists:true,data:()=>({photo:img.fields.photo.stringValue})};
@@ -322,4 +323,63 @@ async function releaseChecks(){
     for(let i=0;i<ids.length;i+=2)await service.deleteProfiles(ids.slice(i,i+2));
     assert.ok(!(await query(10))[0].document);
     console.log('PASS member controls, synchronized edits, stale writes denied, four audited deletions');
+}
+
+// Focused compatibility gate. The old data fixture uses owner bypass to
+// reproduce existing R1 data, not to grant consent in production.
+async function transitionChecks(){
+    const legacyGrant={profileId:'target',actor:'manager',publicSpouseAndChildren:true};
+    const stamp={fieldPath:'at',setToServerValue:'REQUEST_TIME'};
+    const legacyWrites=[{...write(grant,legacyGrant),updateTransforms:[stamp]},
+        write(card,{nama:profile.nama_lengkap,wilayah:profile.wilayah}),write(image,{photo})];
+    await commit(legacyWrites,'owner');
+    const metadata={fromCache:false,hasPendingWrites:false};
+    const directory={orderBy(){return this},limit(){return this},async get(){
+        const rows=await query(10);
+        return {metadata,docs:rows.filter(r=>r.document).map(({document:d})=>({
+            id:d.name.split('/').at(-1),data:()=>({nama:d.fields.nama.stringValue,
+                wilayah:d.fields.wilayah.stringValue,scope:d.fields.scope?.stringValue}),
+            ref:{collection:()=>({doc:()=>({async get(){
+                const x=await call(host+'/v1/'+d.name+'/images/original','GET');
+                return {metadata,exists:true,data:()=>({photo:x.fields.photo.stringValue})};
+            }})})}
+        }))};
+    }};
+    const window={firebase:{firestore:()=>({collection:name=>{
+        assert.equal(name,'family_reference_directory');return directory;
+    }})}};
+    vm.runInNewContext(read('sipapua-family-directory.js'),{window});
+    const search=window.SIPAPUA_FAMILY_DIRECTORY.search;
+    const scoped=async name=>{
+        for(const purpose of ['pasangan','anak'])assert.equal((await search(name,purpose)).length,1);
+        for(const purpose of ['ayah','ibu'])assert.equal((await search(name,purpose)).length,0);
+    };
+    await scoped('aria');
+    assert.equal(await service.reference('target','refresh'),'legacy');
+    await scoped('aria');
+    await commit([write(card,{nama:profile.nama_lengkap,wilayah:profile.wilayah,scope:'family'})],'target',403);
+    await commit([write(card,{nama:profile.nama_lengkap,wilayah:profile.wilayah,scope:'family'})],'manager',403);
+    await commit([{...write(grant,{profileId:'target',actor:'target',publicFamily:true}),updateTransforms:[stamp]},
+        write(card,{nama:profile.nama_lengkap,wilayah:profile.wilayah,scope:'family'})],'manager',403);
+    await service.updateProfile('target',{nama_lengkap:'Maria Baru'});
+    await scoped('Baru');
+    await service.reference('target','revoke');
+    assert.equal((await search('Baru','anak')).length,0);
+    await call(url+'/'+image,'GET',undefined,null,404);
+    await commit([write('users/target',profile),...legacyWrites],'owner');
+    assert.equal(await service.reference('target','publish'),true);
+    for(const purpose of ['ayah','ibu','pasangan','anak'])
+        assert.equal((await search('aria',purpose)).length,1);
+    const updated=await call(url+'/'+grant,'GET',undefined,'target');
+    assert.equal(updated.fields.publicFamily.booleanValue,true);
+    assert.equal(updated.fields.publicSpouseAndChildren,undefined);
+    await commit([remove(grant)],'target',403);
+    await service.reference('target','revoke');
+    assert.equal((await search('aria','ayah')).length,0);
+    await commit([write('users/target',profile),...legacyWrites],'owner');
+    actor.uid='manager';
+    await service.deleteProfiles(['target']);
+    assert.equal((await search('aria','anak')).length,0);
+    await call(url+'/'+image,'GET',undefined,null,404);
+    console.log('PASS: legacy scope, no implicit upgrade, owner opt-in, refresh, edits, revocation and delete');
 }

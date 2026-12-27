@@ -104,9 +104,9 @@
             return {updated:true};
         }
         function referencePaths(nij) {
-            const card=db.collection('family_reference_directory_v2').doc(nij);
+            const card=db.collection('family_reference_directory').doc(nij);
             return {card,image:card.collection('images').doc('original'),
-                grant:db.collection('family_reference_grants_v2').doc(nij)};
+                grant:db.collection('family_reference_grants').doc(nij)};
         }
         function withdraw(tx,paths) {
             tx.delete(paths.image);
@@ -138,10 +138,10 @@
                 if(action==='publish' && actor.uid!==profileId)throw new Error('Hanya pemilik profil.');
                 if(action==='revoke'){ if(grant.exists)withdraw(tx,paths); return false; }
                 if(!grant.exists && action==='refresh')return false;
-                return project(tx,paths,p,profileId,nij,grant,actor);
+                return project(tx,paths,p,profileId,nij,grant,actor,action==='publish');
             });
         }
-        function project(tx,paths,p,profileId,nij,grant,actor){
+        function project(tx,paths,p,profileId,nij,grant,actor,explicitPublish=false){
             const photo=p?.foto_profil||p?.fotoUrl||p?.photo_url;
             const name=p?.nama_lengkap||p?.nama;
             const eligible=p?.nij===nij && p.uid===profileId && p.status_akun==='Aktif'
@@ -153,10 +153,19 @@
                 if(grant.exists)withdraw(tx,paths);
                 return false;
             }
-            if(!grant.exists)tx.set(paths.grant,{profileId,publicFamily:true,actor:actor.uid,at:stamp()});
-            tx.set(paths.card,{nama:name,wilayah:p.wilayah});
+            const existing=grant.data();
+            const legacy=grant.exists && existing?.publicSpouseAndChildren===true && !('publicFamily' in existing);
+            const full=grant.exists && existing?.publicFamily===true && existing.actor===profileId && !('publicSpouseAndChildren' in existing);
+            if(grant.exists && !legacy && !full)throw new Error('Cakupan izin tidak valid.');
+            const upgrade=legacy && explicitPublish;
+            if(!grant.exists || upgrade){
+                if(!explicitPublish || actor.uid!==profileId)throw new Error('Hanya pemilik profil.');
+                tx.set(paths.grant,{profileId,publicFamily:true,actor:actor.uid,at:stamp()});
+            }
+            const all=full || !grant.exists || upgrade;
+            tx.set(paths.card,{nama:name,wilayah:p.wilayah,...(all?{scope:'family'}:{})});
             tx.set(paths.image,{photo});
-            return true;
+            return all ? true : 'legacy';
         }
         async function reconcileReferences() {
             const actor=auth.currentUser;
@@ -164,7 +173,7 @@
             const unresolved=[];
             do {
                 same(actor);
-                let page=db.collection('family_reference_grants_v2').orderBy('at').limit(10);
+                let page=db.collection('family_reference_grants').orderBy('at').limit(10);
                 if(cursor)page=page.startAfter(cursor);
                 const {docs}=await page.get({source:'server'});
                 for(const doc of docs){

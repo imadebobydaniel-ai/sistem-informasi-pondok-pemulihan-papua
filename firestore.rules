@@ -459,13 +459,13 @@ service cloud.firestore {
       return signedInMemberSession() && isAdminManager();
     }
     function grantPath(nij) {
-      return /databases/$(database)/documents/family_reference_grants_v2/$(nij);
+      return /databases/$(database)/documents/family_reference_grants/$(nij);
     }
     function cardPath(nij) {
-      return /databases/$(database)/documents/family_reference_directory_v2/$(nij);
+      return /databases/$(database)/documents/family_reference_directory/$(nij);
     }
     function imagePath(nij) {
-      return /databases/$(database)/documents/family_reference_directory_v2/$(nij)/images/original;
+      return /databases/$(database)/documents/family_reference_directory/$(nij)/images/original;
     }
     function referenceSource(nij, id) {
       let p = getAfter(/databases/$(database)/documents/users/$(id)).data;
@@ -479,7 +479,7 @@ service cloud.firestore {
       return s is string && s.size() <= 150 && s.matches('.*[A-Za-z].*')
         && !s.matches('.*[@0-9].*');
     }
-    function validReference(nij, id) {
+    function validReference(nij, id, full) {
       let p = getAfter(/databases/$(database)/documents/users/$(id)).data;
       let name = p.get('nama_lengkap','') != '' ? p.nama_lengkap : p.nama;
       let region = p.wilayah;
@@ -487,7 +487,7 @@ service cloud.firestore {
       return referenceSource(nij,id)
         && referenceText(name) && region is string && region.size() <= 150
         && region.lower() in ['abepura','sentani','doyo','ars1','ars2','arso 1','arso 2']
-        && getAfter(cardPath(nij)).data == {'nama':name,'wilayah':region}
+        && getAfter(cardPath(nij)).data == (full ? {'nama':name,'wilayah':region,'scope':'family'} : {'nama':name,'wilayah':region})
         && photo is string && photo.size() <= 850000
         && photo.matches('data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}')
         && getAfter(imagePath(nij)).data == {'photo':photo};
@@ -500,23 +500,36 @@ service cloud.firestore {
       return (referenceOwner(nij) && get(grantPath(nij)).data.profileId == request.auth.uid)
         || referenceManager();
     }
-    match /family_reference_grants_v2/{nij} {
-      allow get: if referenceOwner(nij) || isAdminWriter();
-      allow list: if referenceManager() && request.query.limit != null && request.query.limit <= 10;
-      allow create: if signedInMemberSession() && request.auth.uid == request.resource.data.profileId
+    // Existing R1 grants are limited to spouse/child; only owner may upgrade.
+    function legacyReference(g) {
+      return g.get('publicSpouseAndChildren', false) == true && !g.keys().hasAny(['publicFamily']);
+    }
+    function fullReference(g) {
+      return g.get('publicFamily', false) == true && g.actor == g.profileId
+        && !g.keys().hasAny(['publicSpouseAndChildren']);
+    }
+    function ownerFullGrant(nij) {
+      return signedInMemberSession() && request.auth.uid == request.resource.data.profileId
         && request.resource.data == {'profileId':request.resource.data.profileId,
           'publicFamily':true,'actor':request.auth.uid,'at':request.time}
         && request.resource.data.profileId.matches('[^/]{1,160}')
-        && validReference(nij,request.resource.data.profileId);
+        && validReference(nij,request.resource.data.profileId,true);
+    }
+    match /family_reference_grants/{nij} {
+      allow get: if referenceOwner(nij) || isAdminWriter();
+      allow list: if referenceManager() && request.query.limit != null && request.query.limit <= 10;
+      allow create: if ownerFullGrant(nij);
+      allow update: if legacyReference(resource.data)
+        && resource.data.profileId == request.auth.uid && ownerFullGrant(nij);
       allow delete: if canWithdraw(nij) && !existsAfter(cardPath(nij)) && !existsAfter(imagePath(nij));
     }
     function publishReference(nij) {
       let grant = getAfter(grantPath(nij)).data;
       return signedInMemberSession() && (request.auth.uid == grant.profileId || isAdminWriter())
-        && grant.actor == grant.profileId && grant.publicFamily == true
-        && validReference(nij,grant.profileId);
+        && (fullReference(grant) || legacyReference(grant))
+        && validReference(nij,grant.profileId,fullReference(grant));
     }
-    match /family_reference_directory_v2/{nij} {
+    match /family_reference_directory/{nij} {
       allow list: if request.query.limit != null && request.query.limit <= 10
         && request.query.get('offset',0) == 0;
       allow create, update: if publishReference(nij);
@@ -533,7 +546,8 @@ service cloud.firestore {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny(
           ['nama','nama_lengkap','wilayah','foto_profil','fotoUrl','photo_url','status_akun','uid','nij'])
         || !(nij is string) || nij == '' || nij.matches('.*[/].*') || !existsAfter(grantPath(nij))
-        || getAfter(grantPath(nij)).data.profileId != id || validReference(nij,id);
+        || getAfter(grantPath(nij)).data.profileId != id
+        || validReference(nij,id,fullReference(getAfter(grantPath(nij)).data));
     }
     function referenceCleared(id) {
       let nij = resource.data.nij;
