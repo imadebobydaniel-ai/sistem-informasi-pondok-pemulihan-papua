@@ -30,6 +30,7 @@
             if (typeof result?.token !== 'string' || !result.token.trim()) {
                 throw new Error('Token App Check belum tersedia.');
             }
+            return result.token;
         };
     }
 

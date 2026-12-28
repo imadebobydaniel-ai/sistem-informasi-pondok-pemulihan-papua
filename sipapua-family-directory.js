@@ -10,7 +10,10 @@
         if (!["ayah", "ibu", "pasangan", "anak"].includes(purpose)) throw new Error("Invalid purpose");
         const query = normalize(value);
         if (query.length < 2 || query.length > 150) return [];
-        if (root.requireRegistrationAppCheck) await root.requireRegistrationAppCheck();
+        if (typeof root.requireRegistrationAppCheck !== "function") throw new Error("App Check belum tersedia");
+        const token = await root.requireRegistrationAppCheck();
+        if (typeof token !== "string" || !token.trim()) throw new Error("App Check belum tersedia");
+        if (!current()) return [];
         const directory = root.firebase.firestore().collection("family_reference_directory");
         const rows = [];
         const parents = purpose === "ayah" || purpose === "ibu";
