@@ -14,6 +14,7 @@
         const token = await root.requireRegistrationAppCheck();
         if (typeof token !== "string" || !token.trim()) throw new Error("App Check belum tersedia");
         if (!current()) return [];
+        if (root.SIPAPUA_SECURE_REGISTRATION) return root.SIPAPUA_SECURE_REGISTRATION.search(query, purpose, current);
         const directory = root.firebase.firestore().collection("family_reference_directory");
         const rows = [];
         const parents = purpose === "ayah" || purpose === "ibu";
