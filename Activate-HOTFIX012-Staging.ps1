@@ -38,7 +38,16 @@ function Invoke-OwnerCli([string]$Exe, [string[]]$Arguments, [string]$Label) {
     } finally {
         $ErrorActionPreference = $oldPreference
     }
-    if ($exit -ne 0) { throw "$Label failed; no later activation steps were run." }
+    if ($exit -ne 0) {
+        $diagnostic = (($output | ForEach-Object { [string]$_ }) -join [Environment]::NewLine).Trim()
+        $diagnostic = [regex]::Replace($diagnostic,'(?i)\bBearer\s+[^\s"'']+','Bearer [REDACTED]')
+        $diagnostic = [regex]::Replace($diagnostic,'(?i)\b(?:cfoat|cfat)_[A-Za-z0-9_-]+','[REDACTED]')
+        $diagnostic = [regex]::Replace($diagnostic,'\bAIza[0-9A-Za-z_-]{30,}\b','[REDACTED]')
+        $diagnostic = [regex]::Replace($diagnostic,'(?i)(token|secret|api[ _-]?key|authorization)\s*[:=]\s*[^\s,;]+','$1=[REDACTED]')
+        if ($diagnostic.Length -gt 2000) { $diagnostic = $diagnostic.Substring(0,2000) + ' [TRUNCATED]' }
+        if (-not $diagnostic) { $diagnostic = '(no CLI diagnostic text)' }
+        throw "$Label failed; no later activation steps were run. Sanitized CLI diagnostic: $diagnostic"
+    }
     return ($output -join [Environment]::NewLine)
 }
 
@@ -62,6 +71,45 @@ function Test-ApiProperty([object]$Object, [string]$Name) {
 function Get-ApiValue([object]$Object, [string]$Name) {
     if (-not (Test-ApiProperty $Object $Name)) { return $null }
     return $Object.PSObject.Properties[$Name].Value
+}
+
+function Test-CloudflareD1Uuid([string]$Uuid) {
+    return $Uuid -cmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+}
+
+function Get-D1Inventory([string]$ConfigPath) {
+    $text = Invoke-OwnerCli $Wrangler @('d1','list','--json','--config',$ConfigPath) 'Cloudflare D1 inventory read'
+    $trimmed = $text.Trim()
+    if (-not $trimmed) { throw 'Cloudflare D1 inventory was empty; refusing to infer that no database exists.' }
+    if ($trimmed -ceq '[]') { return @() }
+
+    $parsed = Convert-OwnerJson $trimmed 'Cloudflare D1 inventory read'
+    if (Test-ApiProperty $parsed 'result') {
+        if ((Get-ApiValue $parsed 'success') -ne $true) { throw 'Cloudflare D1 inventory response was unsuccessful or incomplete.' }
+        $resultProperty = $parsed.PSObject.Properties['result']
+        if ([object]::ReferenceEquals($resultProperty.Value,$null)) { throw 'Cloudflare D1 inventory response had a null result.' }
+        $rows = @($resultProperty.Value)
+    } else {
+        $rows = @($parsed)
+    }
+
+    foreach ($row in $rows) {
+        $name = [string](Get-ApiValue $row 'name')
+        $uuid = [string](Get-ApiValue $row 'uuid')
+        if (-not $name -or -not (Test-CloudflareD1Uuid $uuid)) {
+            throw 'Cloudflare D1 inventory contained a row with missing name or malformed UUID; refusing to create or bind a database.'
+        }
+    }
+    return $rows
+}
+
+function Find-TargetD1([object[]]$Inventory) {
+    $matches = @($Inventory | Where-Object { (Get-ApiValue $_ 'name') -ceq $DatabaseName })
+    if ($matches.Count -gt 1) { throw 'Multiple Cloudflare D1 databases share the staging name; refusing to select one.' }
+    if ($matches.Count -eq 0) { return $null }
+    $uuid = [string](Get-ApiValue $matches[0] 'uuid')
+    if (-not (Test-CloudflareD1Uuid $uuid)) { throw 'Existing staging D1 UUID is invalid; refusing to modify or create a database.' }
+    return $matches[0]
 }
 
 function Get-CloudflareSubscriptionInventory([hashtable]$Headers, [string]$ApiBase) {
@@ -343,16 +391,8 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     $d1Inventory = Get-Content -LiteralPath $d1ExamplePath -Raw | ConvertFrom-Json
     $d1Inventory.PSObject.Properties.Remove('d1_databases')
     $d1Inventory | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $d1InventoryPath -Encoding utf8
-    $d1ListText = Invoke-OwnerCli $Wrangler @('d1','list','--json','--config',$d1InventoryPath) 'Cloudflare D1 inventory read'
-    $d1List = Convert-OwnerJson $d1ListText 'Cloudflare D1 inventory read'
-    $d1ResultProperty = if (Test-ApiProperty $d1List 'result') { $d1List.PSObject.Properties['result'] } else { $null }
-    $d1Rows = if ($null -ne $d1ResultProperty) { @($d1ResultProperty.Value) } else { @($d1List) }
-    foreach ($d1Row in $d1Rows) {
-        if (-not (Test-ApiProperty $d1Row 'name') -or -not (Get-ApiValue $d1Row 'name')) {
-            throw 'Cloudflare D1 inventory contained a row without a database name; refusing to create a database.'
-        }
-    }
-    if (@($d1Rows | Where-Object { (Get-ApiValue $_ 'name') -ceq $DatabaseName }).Count -gt 0) { throw 'The staging D1 name already exists. Refusing to reuse or overwrite an existing database.' }
+    $d1Rows = @(Get-D1Inventory $d1InventoryPath)
+    $existingD1 = Find-TargetD1 $d1Rows
 
     # Verify the WIF pool, provider and role do not already contain a different trust/grant.
     $poolRows = @(Get-WifPoolList)
@@ -392,11 +432,32 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     $bootstrap.d1_databases[0].database_id = 'OWNER_REPLACES_AFTER_CREATE'
     $bootstrap | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $bootstrapPath -Encoding utf8
 
-    $createdD1 = Invoke-OwnerCli $Wrangler @('d1','create',$DatabaseName,'--json','--config',$d1InventoryPath) 'New staging D1 creation'
-    $createdD1Json = Convert-OwnerJson $createdD1 'New staging D1 creation'
-    $databaseId = [string](Get-ApiValue $createdD1Json 'uuid')
-    if (-not $databaseId) { $createdD1Result = Get-ApiValue $createdD1Json 'result'; $databaseId = [string](Get-ApiValue $createdD1Result 'uuid') }
-    if ($databaseId -cnotmatch '^[0-9a-f]{32}$') { throw 'Cloudflare did not return a valid new staging D1 ID.' }
+    if ($null -ne $existingD1) {
+        $databaseId = [string](Get-ApiValue $existingD1 'uuid')
+        Write-Host "D1 recovery | reusing existing $DatabaseName | UUID validated from d1 list --json"
+    } else {
+        try {
+            # Wrangler 4.177.0 does not define --json for d1 create. The subsequent
+            # list --json response is the authoritative source for the assigned UUID.
+            Invoke-OwnerCli $Wrangler @('d1','create',$DatabaseName,'--config',$d1InventoryPath) 'New staging D1 creation' | Out-Null
+        } catch {
+            # A prior interrupted or concurrent create may have completed. Never retry
+            # the create until an authoritative inventory proves the exact name absent.
+            $createFailure = $_.Exception.Message
+            try { $d1Rows = @(Get-D1Inventory $d1InventoryPath) }
+            catch { throw "$createFailure; D1 recovery inventory also failed: $($_.Exception.Message)" }
+            $existingD1 = Find-TargetD1 $d1Rows
+            if ($null -eq $existingD1) { throw $createFailure }
+            Write-Host "D1 recovery | creation returned an error but the exact database now exists; reusing it"
+        }
+        if ($null -eq $existingD1) {
+            $d1Rows = @(Get-D1Inventory $d1InventoryPath)
+            $existingD1 = Find-TargetD1 $d1Rows
+            if ($null -eq $existingD1) { throw 'D1 creation returned successfully but the exact database is missing from d1 list --json.' }
+        }
+        $databaseId = [string](Get-ApiValue $existingD1 'uuid')
+    }
+    if (-not (Test-CloudflareD1Uuid $databaseId)) { throw 'Cloudflare D1 list returned an invalid UUID for the staging database.' }
     $bootstrap.d1_databases[0].database_id = $databaseId
     $bootstrap | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $bootstrapPath -Encoding utf8
     Invoke-OwnerCli $Wrangler @('deploy','--config',$bootstrapPath) 'Isolated staging Worker bootstrap deployment' | Out-Null
