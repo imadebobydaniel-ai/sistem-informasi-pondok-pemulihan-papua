@@ -5,7 +5,7 @@ const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 const { getAuth } = require("firebase-admin/auth");
 const REGIONS = Object.freeze({ABE:"Abepura",STN:"Sentani",DYO:"Doyo",ARS1:"ARS1",ARS2:"ARS2"});
 const VERSION = "original-spark-v1";
-const FIELDS = new Set(["uid","nama","email","email_normalized","whatsapp","whatsapp_normalized","wilayah","provinsi","kabupaten_kota","kecamatan","desa_kelurahan","alamat_detail","provinsi_lahir","kota_lahir","kecamatan_lahir","desa_lahir","komsel","jabatan","sub_jabatan","pelayanan","detail_pelayanan","tgl_lahir","jenis_kelamin","sudah_dibaptis","pemuridan_kd","pemuridan_kd_angkatan","sudah_alpha","alpha_angkatan","darah","pekerjaan","nama_pasangan","jumlah_anak","anak","nama_ayah","nama_ayah_uid","nama_ayah_nij","nama_ibu","nama_ibu_uid","nama_ibu_nij","status_pernikahan","orang_tua_berjemaat","wilayah_orang_tua","status_akun"]);
+const FIELDS = new Set(["uid","nama","email","email_normalized","whatsapp","whatsapp_normalized","wilayah","provinsi","kabupaten_kota","kecamatan","desa_kelurahan","alamat_detail","provinsi_lahir","kota_lahir","kecamatan_lahir","desa_lahir","komsel","jabatan","sub_jabatan","pelayanan","detail_pelayanan","tgl_lahir","jenis_kelamin","sudah_dibaptis","sudah_spk","spk_angkatan","pemuridan_kd","pemuridan_kd_angkatan","sudah_alpha","alpha_angkatan","darah","pekerjaan","nama_pasangan","jumlah_anak","anak","nama_ayah","nama_ayah_uid","nama_ayah_nij","nama_ibu","nama_ibu_uid","nama_ibu_nij","status_pernikahan","orang_tua_berjemaat","wilayah_orang_tua","status_akun"]);
 function normalizePhone(raw){const digits=String(raw||"").replace(/\D/g,"");return digits.startsWith("0")?"62"+digits.slice(1):digits;}
 function emailKey(e){return "email_"+e.replace(/%/g,"%25").replace(/\//g,"%2F");}
 const REQUIRED = ['nama','email','whatsapp','provinsi','kabupaten_kota','kecamatan','desa_kelurahan','alamat_detail',
@@ -20,7 +20,18 @@ function oldEnough(value, now = new Date()) {
  const [y,m,d]=value.split('-').map(Number);
  return part('year')-y-((part('month')<m||(part('month')===m&&part('day')<d))?1:0)>=12;
 }
+function validRegistrationSpk(input) {
+ const hasStatus=Object.hasOwn(input,'sudah_spk');
+ const hasAngkatan=Object.hasOwn(input,'spk_angkatan');
+ if(!hasStatus&&!hasAngkatan)return true;
+ if(!hasStatus||!hasAngkatan)return false;
+ return (input.sudah_spk==='Belum'&&input.spk_angkatan==='')
+  || (input.sudah_spk==='Sudah'
+   &&typeof input.spk_angkatan==='string'
+   &&/^[1-9][0-9]{0,8}$/.test(input.spk_angkatan));
+}
 function requiredContract(input) {
+ if(!validRegistrationSpk(input))return false;
  if(!REQUIRED.every(k=>typeof input[k]==='string'&&input[k].trim()&&(k==='sub_jabatan'||input[k]!=='-')&&input[k].length<=2000))return false;
  if(!oldEnough(input.tgl_lahir))return false;
  if(!['Laki-laki','Perempuan'].includes(input.jenis_kelamin)||!['Menikah','Single','Duda','Janda'].includes(input.status_pernikahan))return false;

@@ -419,10 +419,19 @@ service cloud.firestore {
           && sparkChild(after[n + 0]) && sparkChild(after[n + 1]) && sparkChild(after[n + 2]) && sparkChild(after[n + 3]))
         || (m == n + 5 && after == before.concat([after[n + 0],after[n + 1],after[n + 2],after[n + 3],after[n + 4]])
           && sparkChild(after[n + 0]) && sparkChild(after[n + 1]) && sparkChild(after[n + 2]) && sparkChild(after[n + 3]) && sparkChild(after[n + 4]))); }
-    function sparkNewFields(p) { return p.keys().hasOnly(["uid","nama","email","email_normalized","whatsapp","whatsapp_normalized","wilayah","provinsi","kabupaten_kota","kecamatan","desa_kelurahan","alamat_detail","provinsi_lahir","kota_lahir","kecamatan_lahir","desa_lahir","komsel","jabatan","sub_jabatan","pelayanan","detail_pelayanan","tgl_lahir","jenis_kelamin","sudah_dibaptis","pemuridan_kd","pemuridan_kd_angkatan","sudah_alpha","alpha_angkatan","darah","pekerjaan","nama_pasangan","jumlah_anak","anak","nama_ayah","nama_ayah_uid","nama_ayah_nij","nama_ibu","nama_ibu_uid","nama_ibu_nij","status_pernikahan","orang_tua_berjemaat","wilayah_orang_tua","status_akun","nij","nij_number","createdAt"])
+    // Old registration clients may omit both SPK fields; new clients must provide a valid pair.
+    function validRegistrationSpk(p) {
+      return (!p.keys().hasAny(['sudah_spk','spk_angkatan']))
+        || (p.keys().hasAll(['sudah_spk','spk_angkatan'])
+          && ((p.sudah_spk == 'Belum' && p.spk_angkatan == '')
+            || (p.sudah_spk == 'Sudah' && p.spk_angkatan is string
+              && p.spk_angkatan.matches('^[1-9][0-9]{0,8}$'))));
+    }
+    function sparkNewFields(p) { return p.keys().hasOnly(["uid","nama","email","email_normalized","whatsapp","whatsapp_normalized","wilayah","provinsi","kabupaten_kota","kecamatan","desa_kelurahan","alamat_detail","provinsi_lahir","kota_lahir","kecamatan_lahir","desa_lahir","komsel","jabatan","sub_jabatan","pelayanan","detail_pelayanan","tgl_lahir","jenis_kelamin","sudah_dibaptis","sudah_spk","spk_angkatan","pemuridan_kd","pemuridan_kd_angkatan","sudah_alpha","alpha_angkatan","darah","pekerjaan","nama_pasangan","jumlah_anak","anak","nama_ayah","nama_ayah_uid","nama_ayah_nij","nama_ibu","nama_ibu_uid","nama_ibu_nij","status_pernikahan","orang_tua_berjemaat","wilayah_orang_tua","status_akun","nij","nij_number","createdAt"])
         && p.get('nama_ayah_uid','') == '' && p.get('nama_ayah_nij','') == ''
         && p.get('nama_ibu_uid','') == '' && p.get('nama_ibu_nij','') == ''
-        && p.get('anak',[]) == [] && p.get('jumlah_anak',0) == 0; }
+        && p.get('anak',[]) == [] && p.get('jumlah_anak',0) == 0
+        && validRegistrationSpk(p); }
     function sparkAnchor(uid) {
       let p = getAfter(/databases/$(database)/documents/users/$(uid)).data;
       return signedIn() && request.auth.uid == uid

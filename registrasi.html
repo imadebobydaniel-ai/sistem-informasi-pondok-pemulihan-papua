@@ -515,6 +515,19 @@
             </select>
         </div>
         <div class="form-group">
+            <label for="sudah_spk">Apakah Anda Sudah Menyelesaikan Kelas SPK (Saya Pengikut Kristus)?*</label>
+            <select id="sudah_spk" onchange="toggleSPK()" required>
+                <option value="">-- Pilih --</option>
+                <option value="Sudah">Sudah</option>
+                <option value="Belum">Belum</option>
+            </select>
+        </div>
+        <div class="form-group" id="spk_angkatan_container" style="display:none;">
+            <label for="spk_angkatan">Angkatan SPK Ke Berapa?*</label>
+            <input type="number" id="spk_angkatan" inputmode="numeric" min="1" max="999999999" step="1"
+                placeholder="Contoh: 1" disabled>
+        </div>
+        <div class="form-group">
             <label>Apakah Sudah Mengikuti Pengajaran Pemuridan KD (Kingdom Discipleship)?</label>
             <select
                 id="pemuridan_kd"
@@ -1300,7 +1313,7 @@
             "Kependetaan": ["Gembala Sidang", "Pendeta Pembantu", "Pendeta Muda"],
             "Pemimpin / Koordinator": [
                 "Koordinator Bapak", "Koordinator Ibu", "Koordinator Lansia", "Koordinator Profesi", 
-                "Koordinator Mahasiswa", "Koordinator Pelajar", "Koordinator Sekolah Minggu", "Koordinator KD", 
+                "Koordinator Mahasiswa", "Koordinator Pelajar", "Koordinator Sekolah Minggu", "Koordinator KD", "Koordinator Area",
                 "Koordinator Praise and Worshiper", "Koordinator Doa", "Koordinator Pelayanan Misi", 
                 "Koordinator Tamborin and flag", "Koordinator User", "Koordinator Event Organizer", 
                 "Koordinator Multimedia dan Sound", "Koordinator Cleaning Service", "Koordinator Perparkiran dan Keamanan"
@@ -1422,6 +1435,17 @@ function collectMissingRequiredFields() {
             });
         }
     });
+
+    const spkStatus = document.getElementById("sudah_spk");
+    const spkAngkatan = document.getElementById("spk_angkatan");
+    if (spkStatus.value === "Sudah" && !/^[1-9][0-9]{0,8}$/.test(spkAngkatan.value)
+        && !missing.some(item => item.control === spkAngkatan)) {
+        missing.push({
+            label: "Angkatan SPK (angka bulat positif, maksimal 9 digit)",
+            control: spkAngkatan,
+            step: spkAngkatan.closest(".form-step")
+        });
+    }
 
     // Child names are mandatory in handleRegistrasi() too; checking them here keeps the
     // Firebase account from being created before the profile is complete.
@@ -1895,6 +1919,10 @@ document.getElementById("jenis_kelamin").value || "",
                 sudah_dibaptis:
 document.getElementById("sudah_dibaptis").value || "",
 
+                sudah_spk: document.getElementById("sudah_spk").value,
+                spk_angkatan: document.getElementById("sudah_spk").value === "Sudah"
+                    ? document.getElementById("spk_angkatan").value : "",
+
                 pemuridan_kd:
 document.getElementById("pemuridan_kd").value || "",
 
@@ -2093,6 +2121,16 @@ document.getElementById("status_pernikahan").value,
             top: 0,
             behavior: "smooth"
         });
+    }
+
+    function toggleSPK() {
+        const status = document.getElementById("sudah_spk");
+        const input = document.getElementById("spk_angkatan");
+        const visible = status.value === "Sudah";
+        document.getElementById("spk_angkatan_container").style.display = visible ? "block" : "none";
+        input.disabled = !visible;
+        input.required = visible;
+        if (!visible) input.value = "";
     }
 
     function toggleAlpha() {
@@ -3309,6 +3347,7 @@ const REGISTRATION_DRAFT_DEPENDENT_IDS = new Set([
     "status_pernikahan", "nama_pasangan", "orang_tua_berjemaat",
     "nama_ayah", "nama_ibu", "wilayah_orang_tua", "pemuridan_kd",
     "pemuridan_kd_angkatan", "sudah_alpha", "alpha_angkatan", "lokasi",
+    "sudah_spk", "spk_angkatan",
     "komsel", "jabatan_jemaat", "sub_jabatan", "pelayanan",
     "pelayanan_spesifik_non"
 ]);
@@ -3505,6 +3544,12 @@ async function restoreRegistrationDraft() {
         handleOrangTuaBerjemaat();
         if (document.getElementById("orang_tua_berjemaat").value === "Ya") {
             restoreRegistrationField("wilayah_orang_tua", fields);
+        }
+
+        restoreRegistrationField("sudah_spk", fields);
+        toggleSPK();
+        if (document.getElementById("sudah_spk").value === "Sudah") {
+            restoreRegistrationField("spk_angkatan", fields);
         }
 
         restoreRegistrationField("pemuridan_kd", fields);
