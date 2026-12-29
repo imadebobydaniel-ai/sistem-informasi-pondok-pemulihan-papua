@@ -26,6 +26,8 @@ $Node = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
 $TempRelease = Join-Path ([IO.Path]::GetTempPath()) ('sipapua-hotfix012-' + [guid]::NewGuid().ToString('N'))
 $CreatedRelease = $false
 $CfToken = $null
+$OwnerAuthToken = $null
+$CreatedCfTokenId = $null
 $CfTokenPointer = [IntPtr]::Zero
 
 function Invoke-OwnerCli([string]$Exe, [string[]]$Arguments, [string]$Label) {
@@ -125,25 +127,77 @@ try {
     $apps = @($firebaseApps.result | Where-Object { $_.appId -ceq $WebAppId })
     if ($firebaseApps.status -ne 'success' -or $apps.Count -ne 1) { throw 'The verified staging Firebase Web App ID was not found exactly once.' }
     $sites = Convert-OwnerJson (Invoke-OwnerCli $Firebase @('hosting:sites:list','--project',$Project,'--json') 'Firebase Hosting site metadata read') 'Firebase Hosting site metadata read'
-    $siteIds = @($sites.result | ForEach-Object { if ($_.siteId) { [string]$_.siteId } elseif ($_.name) { ([string]$_.name -split '/')[-1] } })
+
+$h12SiteRows = @($sites | ForEach-Object {
+    $prop = $_.PSObject.Properties['result']
+    if ($null -ne $prop) { $prop.Value } else { $_ }
+} | ForEach-Object {
+    $prop = $_.PSObject.Properties['sites']
+    if ($null -ne $prop) { $prop.Value } else { $_ }
+})
+
+$siteIds = @($h12SiteRows | ForEach-Object {
+    $id = [string]($_ | Select-Object -ExpandProperty siteId -ErrorAction SilentlyContinue)
+    $name = [string]($_ | Select-Object -ExpandProperty name -ErrorAction SilentlyContinue)
+    $legacy = [string]($_ | Select-Object -ExpandProperty site -ErrorAction SilentlyContinue)
+
+    if ($id) { $id }
+    elseif ($legacy) { $legacy }
+    elseif ($name -match '^projects/[^/]+/sites/([^/]+)$') {
+        $Matches[1]
+    }
+    elseif ($name) { $name }
+})
     if ($sites.status -ne 'success' -or $siteIds -cnotcontains $FirebaseSite) { throw 'The accepted staging Hosting site is not present in the verified Firebase project.' }
 
     $wranglerIdentity = Invoke-OwnerCli $Wrangler @('whoami') 'Cloudflare Wrangler identity check'
     if ($wranglerIdentity -notmatch [regex]::Escape($CfAccountId)) { throw 'Wrangler is not authenticated to the verified staging Cloudflare account.' }
 
-    # A masked, read-only Cloudflare token is used only to read Billing and Worker script metadata.
-    # Required token scopes: Account Billing:Read and Workers Scripts:Read. No write scope is used here.
-    $secureToken = Read-Host 'Cloudflare read-only API token (Billing:Read + Workers Scripts:Read)' -AsSecureString
-    $CfTokenPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureToken)
-    $CfToken = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($CfTokenPointer)
-    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($CfTokenPointer)
-    $CfTokenPointer = [IntPtr]::Zero
-    $headers = @{ Authorization = "Bearer $CfToken" }
+    # Reuse the already authenticated Wrangler OAuth session. Create an account-scoped,
+    # short-lived read-only API token only if that session is authorized to create tokens.
+    # Otherwise use Wrangler's supported auth token directly for GET-only verification calls.
+    $wranglerAuth = Convert-OwnerJson (Invoke-OwnerCli $Wrangler @('auth','token','--json') 'Cloudflare Wrangler session token read') 'Cloudflare Wrangler session token read'
+    if ($wranglerAuth.type -cnotin @('oauth','api_token') -or -not $wranglerAuth.token) {
+        throw 'Wrangler must have an Owner OAuth/API-token session; API-key authentication is not used.'
+    }
+    $OwnerAuthToken = [string]$wranglerAuth.token
+    $ownerHeaders = @{ Authorization = "Bearer $OwnerAuthToken" }
+    $headers = $ownerHeaders
+    $apiBase = 'https://api.cloudflare.com/client/v4'
+    try {
+        $permissionResponse = Invoke-RestMethod -Method Get -Uri "$apiBase/user/tokens/permission_groups" -Headers $ownerHeaders -TimeoutSec 30
+        $billingPermission = @($permissionResponse.result | Where-Object { $_.name -ceq 'Billing Read' -and @($_.scopes) -contains 'com.cloudflare.api.account' -and $_.is_selectable -ne $false }) | Select-Object -First 1
+        $workerPermission = @($permissionResponse.result | Where-Object { $_.name -ceq 'Workers Scripts Read' -and @($_.scopes) -contains 'com.cloudflare.api.account' -and $_.is_selectable -ne $false }) | Select-Object -First 1
+        if ($permissionResponse.success -eq $true -and $billingPermission -and $workerPermission) {
+            $tokenRequest = @{
+                name = 'SIPAPUA HOTFIX-012 staging read-only preflight'
+                policies = @(@{
+                    effect = 'allow'
+                    resources = @{ "com.cloudflare.api.account.$CfAccountId" = '*' }
+                    permission_groups = @(@{ id = [string]$billingPermission.id },@{ id = [string]$workerPermission.id })
+                })
+                expires_on = [DateTime]::UtcNow.AddMinutes(30).ToString("yyyy-MM-ddTHH:mm:ssZ")
+            }
+            try {
+                $createdToken = Invoke-RestMethod -Method Post -Uri "$apiBase/user/tokens" -Headers $ownerHeaders -ContentType 'application/json' -Body ($tokenRequest | ConvertTo-Json -Depth 12 -Compress) -TimeoutSec 30
+                if ($createdToken.success -eq $true) {
+                    $CreatedCfTokenId = [string]$createdToken.result.id
+                    $CfToken = [string]$createdToken.result.value
+                    if ($CreatedCfTokenId -and $CfToken) { $headers = @{ Authorization = "Bearer $CfToken" } }
+                }
+            } catch {
+                # Existing Wrangler auth may be permitted to read but not mint API tokens.
+                # The fallback below remains GET-only and keeps the billing check mandatory.
+            }
+        }
+    } catch {
+        # Token permission inventory is optional; read-only account verification below is not.
+    }
     $subscriptions = @()
     $page = 1
     do {
         try {
-            $response = Invoke-RestMethod -Method Get -Uri "https://api.cloudflare.com/client/v4/accounts/$CfAccountId/subscriptions?page=$page&per_page=50" -Headers $headers -TimeoutSec 30
+            $response = Invoke-RestMethod -Method Get -Uri "$apiBase/accounts/$CfAccountId/subscriptions?page=$page&per_page=50" -Headers $headers -TimeoutSec 30
         } catch { throw 'Cloudflare Billing:Read verification failed; plan status could not be proven.' }
         if ($response.success -ne $true) { throw 'Cloudflare subscription API did not confirm a successful read.' }
         $subscriptions += @($response.result)
@@ -156,7 +210,7 @@ try {
     if ($activeWorkersPaid.Count -gt 0) { throw 'Cloudflare reports an active Workers Paid subscription; no resource activation was performed.' }
 
     try {
-        $existingWorker = Invoke-RestMethod -Method Get -Uri "https://api.cloudflare.com/client/v4/accounts/$CfAccountId/workers/workers/$WorkerName" -Headers $headers -TimeoutSec 30
+        $existingWorker = Invoke-RestMethod -Method Get -Uri "$apiBase/accounts/$CfAccountId/workers/workers/$WorkerName" -Headers $headers -TimeoutSec 30
         if ($existingWorker.success -eq $true) { throw 'The HOTFIX-012 Worker name already exists. Refusing to replace an existing Worker.' }
     } catch {
         if ($_.Exception.Message -like '*already exists*') { throw }
@@ -229,7 +283,7 @@ try {
 
     # Resolve the immutable new Worker ID after its first deployment, then pin WIF to that exact ID.
     try {
-        $workerRecord = Invoke-RestMethod -Method Get -Uri "https://api.cloudflare.com/client/v4/accounts/$CfAccountId/workers/workers/$WorkerName" -Headers $headers -TimeoutSec 30
+        $workerRecord = Invoke-RestMethod -Method Get -Uri "$apiBase/accounts/$CfAccountId/workers/workers/$WorkerName" -Headers $headers -TimeoutSec 30
     } catch { throw 'Could not resolve the new staging Worker ID; IAM grant was not created.' }
     $workerId = [string]$workerRecord.result.id
     if ($workerRecord.success -ne $true -or $workerId -notmatch '^[A-Za-z0-9_-]{8,128}$') { throw 'Cloudflare returned an invalid staging Worker ID.' }
@@ -370,7 +424,14 @@ self.SIPAPUA_PUSH_VAPID_KEY = '$vapidKey';
     Write-Host 'Verified gates: Firebase billing OFF; Cloudflare Workers Free; R1 Hosting site; staging Firebase App ID; isolated Worker and D1 only.'
 } finally {
     if ($CfTokenPointer -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($CfTokenPointer); $CfTokenPointer = [IntPtr]::Zero }
+    if ($CreatedCfTokenId -and $OwnerAuthToken) {
+        try {
+            $ownerHeaders = @{ Authorization = "Bearer $OwnerAuthToken" }
+            Invoke-RestMethod -Method Delete -Uri "https://api.cloudflare.com/client/v4/user/tokens/$CreatedCfTokenId" -Headers $ownerHeaders -TimeoutSec 30 | Out-Null
+        } catch { Write-Warning 'Temporary scoped Cloudflare read token could not be revoked automatically; revoke the token named SIPAPUA HOTFIX-012 staging read-only preflight in Cloudflare API Tokens.' }
+    }
     $CfToken = $null
+    $OwnerAuthToken = $null
     if ($CreatedRelease -and (Test-Path -LiteralPath $TempRelease)) {
         $resolvedTemp = (Resolve-Path -LiteralPath $TempRelease).ProviderPath
         $tempLeaf = Split-Path -Leaf $resolvedTemp
