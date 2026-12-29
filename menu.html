@@ -1367,6 +1367,16 @@ button.topbar-button { padding: 0; cursor: pointer; }
 
                 <button
                     type="button"
+                    id="btnEnablePushNotifications"
+                    class="sipapua-inbox-action"
+                    title="Aktifkan notifikasi Inbox pada perangkat ini"
+                >
+                    <i class="fas fa-bell"></i>
+                    Aktifkan Notifikasi
+                </button>
+
+                <button
+                    type="button"
                     id="btnDeleteSelected"
                     class="sipapua-inbox-action delete"
                     onclick="hapusPesanInboxTerpilih()"
@@ -1673,9 +1683,12 @@ button.topbar-button { padding: 0; cursor: pointer; }
     <script src="https://www.gstatic.com/firebasejs/12.18.0/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/12.18.0/firebase-auth-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/12.18.0/firebase-firestore-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/12.18.0/firebase-messaging-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/12.18.0/firebase-functions-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/12.18.0/firebase-app-check-compat.js"></script>
+<script src="sipapua-fcm-public-config.js"></script>
 <script src="sipapua-app-check.js"></script>
+<script src="notification/push-client.js"></script>
 <script src="sipapua-spark-member.js"></script>
 <script src="sipapua-member-session.js"></script>
 <script src="sipapua-settings.js"></script>
@@ -1683,7 +1696,7 @@ button.topbar-button { padding: 0; cursor: pointer; }
     <script src="sipapua-member-card.js"></script>
     <script src="https://www.youtube.com/iframe_api"></script>
 <script>
-    const firebaseConfig = { 
+    const firebaseConfig = window.SIPAPUA_FIREBASE_CONFIG || {
         apiKey: "AIzaSyDU2rk0rIF-sos_Sj7C5IMM9dU8z8p_VJM", 
         authDomain: "boby-apps-project.firebaseapp.com", 
         projectId: "boby-apps-project", 
@@ -1693,8 +1706,11 @@ button.topbar-button { padding: 0; cursor: pointer; }
     };
 
     if (!firebase.apps.length) { firebase.initializeApp(firebaseConfig); }
+    try { window.SIPAPUA_APP_CHECK?.prepare(firebase); } catch (_) { /* Push stays unavailable until valid App Check is configured. */ }
     const db = firebase.firestore();
     const auth = firebase.auth();
+    let pendingInboxDeepLinkId = new URL(window.location.href).searchParams.get("inbox") || "";
+    let inboxPushUnsubscribe = null;
     const logoutDialog = document.getElementById("modal-logout");
     const logoutStatus = document.getElementById("logout-status");
     let logoutBusy = false;
@@ -1712,6 +1728,12 @@ button.topbar-button { padding: 0; cursor: pointer; }
         if (auth.currentUser !== user) return;
         loadMemberHeader(user);
         if (!user) {
+            const pushButton = document.getElementById("btnEnablePushNotifications");
+            if (pushButton) pushButton.innerHTML = '<i class="fas fa-bell"></i> Aktifkan Notifikasi';
+            if (inboxPushUnsubscribe) {
+                inboxPushUnsubscribe();
+                inboxPushUnsubscribe = null;
+            }
             if (memberPresenceHeartbeatId) {
                 clearInterval(memberPresenceHeartbeatId);
                 memberPresenceHeartbeatId = null;
@@ -1724,6 +1746,20 @@ button.topbar-button { padding: 0; cursor: pointer; }
             activePresenceUid = null;
             return;
         }
+
+        const pushButton = document.getElementById("btnEnablePushNotifications");
+        if (pushButton && window.SIPAPUA_PUSH?.enabled(user)) {
+            pushButton.innerHTML = '<i class="fas fa-bell"></i> Notifikasi Aktif';
+            pushButton.title = "Notifikasi Inbox aktif untuk perangkat ini";
+        }
+
+        if (!inboxPushUnsubscribe && window.SIPAPUA_PUSH?.supported()) {
+            window.SIPAPUA_PUSH.listen(firebase, () => {}).then(unsubscribe => {
+                if (!auth.currentUser || auth.currentUser !== user) unsubscribe();
+                else inboxPushUnsubscribe = unsubscribe;
+            }).catch(() => {});
+        }
+        if (pendingInboxDeepLinkId) bukaInbox();
 
         if (activePresenceUid !== user.uid) {
             activePresenceUid = user.uid;
@@ -2412,6 +2448,30 @@ button.topbar-button { padding: 0; cursor: pointer; }
         setInboxFolder("inbox");
     }
 
+    document.getElementById("btnEnablePushNotifications")?.addEventListener("click", async event => {
+        const button = event.currentTarget;
+        const user = auth.currentUser;
+        if (!window.SIPAPUA_PUSH || !user) return;
+        button.disabled = true;
+        try {
+            if (window.SIPAPUA_PUSH.enabled(user)) {
+                await window.SIPAPUA_PUSH.revoke(firebase, user);
+                button.innerHTML = '<i class="fas fa-bell"></i> Aktifkan Notifikasi';
+                button.title = "Aktifkan notifikasi Inbox pada perangkat ini";
+            } else {
+                await window.SIPAPUA_PUSH.enable(firebase, user);
+                button.innerHTML = '<i class="fas fa-bell"></i> Notifikasi Aktif';
+                button.title = "Notifikasi Inbox aktif untuk perangkat ini";
+            }
+        } catch (error) {
+            const message = error?.message || "Notifikasi belum dapat diaktifkan.";
+            if (window.Swal?.fire) await Swal.fire({ title: "Notifikasi Inbox", text: message, icon: "info", heightAuto: false });
+            else window.alert(message);
+        } finally {
+            button.disabled = false;
+        }
+    });
+
     function tutupInbox() {
         const modal =
             document.getElementById(
@@ -2931,6 +2991,14 @@ button.topbar-button { padding: 0; cursor: pointer; }
                         list.appendChild(
                             row
                         );
+
+                        if (pendingInboxDeepLinkId === doc.id && inboxFolder === "inbox") {
+                            pendingInboxDeepLinkId = "";
+                            const cleanUrl = new URL(window.location.href);
+                            cleanUrl.searchParams.delete("inbox");
+                            window.history.replaceState({}, "", cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+                            queueMicrotask(() => bukaDetailBroadcastCepat(doc.id, data));
+                        }
                     });
 
                     const label =
@@ -3341,6 +3409,15 @@ button.topbar-button { padding: 0; cursor: pointer; }
                 ]);
             } finally {
                 clearTimeout(timeout);
+            }
+            if (window.SIPAPUA_PUSH?.enabled(user)) {
+                let pushTimeout;
+                try {
+                    await Promise.race([
+                        window.SIPAPUA_PUSH.revoke(firebase, user).catch(() => {}),
+                        new Promise(resolve => { pushTimeout = setTimeout(resolve, 1500); })
+                    ]);
+                } finally { clearTimeout(pushTimeout); }
             }
             if (auth.currentUser === user) await auth.signOut();
             if (auth.currentUser) throw new Error("Sesi masih aktif.");

@@ -5,7 +5,7 @@
     const configuration = Object.freeze({ provider: 'recaptcha-enterprise', siteKey: '6LcepNEtAAAAAFuRFqJWbzCbkdWXzKYf_xr7kQ_i' });
     const initialized = new WeakMap();
 
-    function prepare(firebase, config = configuration) {
+    function prepare(firebase, config = root.SIPAPUA_APP_CHECK_CONFIG || configuration) {
         if (config?.provider !== 'recaptcha-enterprise' ||
             typeof config.siteKey !== 'string' || !config.siteKey.trim()) {
             throw new Error('App Check belum dikonfigurasi.');

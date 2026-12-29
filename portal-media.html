@@ -684,6 +684,10 @@
 <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
 <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-auth.js"></script>
 <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-firestore.js"></script>
+<script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app-check.js"></script>
+<script src="sipapua-fcm-public-config.js"></script>
+<script src="sipapua-app-check.js"></script>
+<script src="notification/push-client.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
 
 <!-- SweetAlert2: dipakai bila berhasil dimuat. Jika gagal/offline, helper di bawah otomatis memakai confirm()/alert(). -->
@@ -691,7 +695,7 @@
 
 <script>
     // --- 1. KONFIGURASI FIREBASE ---
-    const firebaseConfig = {
+    const firebaseConfig = window.SIPAPUA_FIREBASE_CONFIG || {
         apiKey: "AIzaSyDU2rk0rIF-sos_Sj7C5IMM9dU8z8p_VJM",
         authDomain: "boby-apps-project.firebaseapp.com",
         projectId: "boby-apps-project",
@@ -703,6 +707,7 @@
     if (!firebase.apps.length) { 
         firebase.initializeApp(firebaseConfig); 
     }
+    try { window.SIPAPUA_APP_CHECK?.prepare(firebase); } catch (_) { /* Preserve Inbox broadcast if push setup is unavailable. */ }
     const db = firebase.firestore();
     const auth = firebase.auth();
     let currentAdminRole = "";
@@ -806,7 +811,7 @@
             "#075fb5";
 
         try {
-            await db
+            const broadcast = await db
                 .collection("pengumuman_komsel")
                 .add({
                     judul: judul,
@@ -817,6 +822,8 @@
                     target_jc:
                         "Semua JC",
                     aktif: true,
+                    pushRequested: true,
+                    createdByUid: auth.currentUser?.uid || "",
                     readBy: [],
                     timestamp:
                         firebase.firestore
@@ -824,12 +831,21 @@
                             .serverTimestamp()
                 });
 
+            let pushStatus = "Inbox tersimpan; pengiriman push belum terkonfirmasi.";
+            try {
+                const result = await window.SIPAPUA_PUSH.dispatch(broadcast.id, auth.currentUser);
+                pushStatus = result.duplicate
+                    ? "Push untuk pesan ini sudah diproses sebelumnya."
+                    : `Push diterima sender untuk ${result.sent} perangkat; gagal ${result.failed}.`;
+            } catch (_) {
+                pushStatus = "Inbox tersimpan; layanan push belum tersedia atau belum dikonfigurasi.";
+            }
+
             judulEl.value = "";
             isiEl.value = "";
             prioritasEl.value = "normal";
 
-            statusEl.innerText =
-                "âœ“ Broadcast berhasil dikirim ke semua pengguna SIPAPUA.";
+            statusEl.innerText = `Broadcast Inbox berhasil dikirim. ${pushStatus}`;
 
             statusEl.style.color =
                 "#218c55";
