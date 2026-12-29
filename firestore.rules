@@ -329,6 +329,7 @@ service cloud.firestore {
           || (request.resource.data.lokasi_berjemaat is string && request.resource.data.lokasi_berjemaat.size() <= 150))
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'nama','nama_lengkap','tgl_lahir','tanggal_lahir','tanggal_lahir_murni','jenis_kelamin','sudah_dibaptis',
+          'sudah_spk','spk_angkatan',
           'pemuridan_kd','pemuridan_kd_angkatan','sudah_alpha','alpha_angkatan','darah','provinsi','kabupaten_kota',
           'kota','kecamatan','desa_kelurahan','desa','alamat_detail','alamat','provinsi_lahir','kota_lahir',
           'kecamatan_lahir','desa_lahir','pekerjaan','status_pernikahan','nama_pasangan','komsel','jabatan',
@@ -356,13 +357,16 @@ service cloud.firestore {
       let owner = before.get('uid','') != '' ? before.uid : profileId;
       let changedEmail = after.email.lower() != before.email.lower();
       let changedPhone = after.get('whatsapp_normalized','') != before.get('whatsapp_normalized','');
+      let changed = after.diff(before).affectedKeys();
       return signedIn() && (request.auth.uid == owner || isAdminWriter()) && (changedEmail || changedPhone)
+        && (!changed.hasAny(['sudah_spk','spk_angkatan']) || (isAdminWriter() && validRegistrationSpk(after)))
         && !after.diff(before).affectedKeys().hasAny(['uid','nij','nij_number','wilayah','createdAt','status_akun','activation','initial_verification_status','role','permissions','isAdmin'])
         && after.diff(before).affectedKeys().hasOnly(['email','email_normalized','whatsapp','whatsapp_normalized','lastContactAuditId',
           'nama','nama_lengkap','tgl_lahir','tanggal_lahir','tanggal_lahir_murni','jenis_kelamin','sudah_dibaptis','pemuridan_kd',
           'pemuridan_kd_angkatan','sudah_alpha','alpha_angkatan','darah','provinsi','kabupaten_kota','kota','kecamatan','desa_kelurahan',
           'desa','alamat_detail','alamat','provinsi_lahir','kota_lahir','kecamatan_lahir','desa_lahir','pekerjaan','status_pernikahan',
-          'nama_pasangan','komsel','jabatan','sub_jabatan','sub_bidang','pelayanan','detail_pelayanan','foto_profil','last_update'])
+          'nama_pasangan','komsel','jabatan','sub_jabatan','sub_bidang','pelayanan','detail_pelayanan','foto_profil','last_update',
+          'sudah_spk','spk_angkatan'])
         && (!changedEmail || (request.auth.uid == owner && after.email_normalized == request.auth.token.email.lower()
           && after.email.lower() == after.email_normalized
           && getAfter(/databases/$(database)/documents/registration_unique/$(sparkEmailKey(after.email_normalized))).data.uid == owner))
@@ -576,7 +580,14 @@ service cloud.firestore {
         : keys.hasAny(['email','email_normalized','whatsapp','whatsapp_normalized','lastContactAuditId'])
           ? signedIn() && contactProof(uid,resource.data,after)
           : keys.hasAny(['anak','jumlah_anak','nama_ayah','nama_ibu','orang_tua_berjemaat','wilayah_orang_tua'])
-            ? familyProfileEdit(uid) : safeProfileEdit(uid);
+            ? familyProfileEdit(uid)
+            : keys.hasAny(['sudah_spk','spk_angkatan'])
+              ? adminSpkProfileEdit(uid) : safeProfileEdit(uid);
+    }
+    function adminSpkProfileEdit(uid) {
+      return isAdminWriter()
+        && validRegistrationSpk(request.resource.data)
+        && safeProfileEdit(uid);
     }
     function ownsProfileSubcollection(uid) {
       return signedIn() && request.auth.uid == uid

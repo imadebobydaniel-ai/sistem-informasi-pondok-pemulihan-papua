@@ -1213,6 +1213,30 @@
 </div>
                 </div>
 
+                <div class="filter-category" data-filter-category="spk">
+                    <button type="button" class="filter-category-toggle">
+                        <span><i class="fas fa-graduation-cap"></i> Kelas SPK</span>
+                        <i class="fas fa-chevron-down"></i>
+                    </button>
+                    <div class="filter-category-content">
+                        <button type="button" class="filter-value-button" data-filter-value="spk:Sudah">SPK — Sudah</button>
+                        <button type="button" class="filter-value-button" data-filter-value="spk:Belum">SPK — Belum</button>
+                        <p style="margin:10px 0 4px;font-size:12px;font-weight:700;">Filter Angkatan</p>
+                        <div id="spkAngkatanFilterOptions" style="display:flex;flex-wrap:wrap;gap:6px;"></div>
+                        <div class="filter-location-panel">
+                            <div class="filter-location-title">Pilih Wilayah</div>
+                            <div class="filter-location-options">
+                                <button type="button" class="filter-location-button" data-filter-location="">Semua Wilayah</button>
+                                <button type="button" class="filter-location-button" data-filter-location="Abepura">Abepura</button>
+                                <button type="button" class="filter-location-button" data-filter-location="Sentani">Sentani</button>
+                                <button type="button" class="filter-location-button" data-filter-location="Doyo">Doyo</button>
+                                <button type="button" class="filter-location-button" data-filter-location="Arso 1">Arso 1</button>
+                                <button type="button" class="filter-location-button" data-filter-location="Arso 2">Arso 2</button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
                 <div class="filter-category" data-filter-category="kd">
                     <button
                         type="button"
@@ -3018,6 +3042,29 @@ const firebaseConfig = {
             window.__sipapuaBirthdayMembers || []
         );
     }
+    function renderSpkAngkatanFilters(members) {
+        const container = document.getElementById("spkAngkatanFilterOptions");
+        if (!container) return;
+        container.replaceChildren();
+        const cohorts = [...new Set((Array.isArray(members) ? members : [])
+            .map(member => String(member.spk_angkatan ?? "").trim())
+            .filter(value => /^[1-9][0-9]{0,8}$/.test(value)))].sort((a, b) => Number(a) - Number(b));
+        if (!cohorts.length) {
+            const empty = document.createElement("small");
+            empty.textContent = "Belum ada data Angkatan SPK.";
+            container.appendChild(empty);
+            return;
+        }
+        for (const cohort of cohorts) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "filter-value-button";
+            button.dataset.filterValue = `spk-angkatan:${cohort}`;
+            button.textContent = `Angkatan ${cohort}`;
+            button.addEventListener("click", () => selectFilterValue(button));
+            container.appendChild(button);
+        }
+    }
     function loadMembersRealtime() {
         db.collection("users").onSnapshot(snapshot => {
             const tableBody = document.getElementById("memberData");
@@ -3030,6 +3077,7 @@ const firebaseConfig = {
                         ...memberDoc.data()
                     })
                 );
+            renderSpkAngkatanFilters(window.__sipapuaBirthdayMembers);
 snapshot.forEach(doc => {
                 const d = doc.data();
                 const id = doc.id;
@@ -3182,7 +3230,7 @@ snapshot.forEach(doc => {
                 tableBody.innerHTML += `
                 <tr
     data-search-text="${escapeHtml(
-        `${nama} ${nij} ${whatsapp} ${alamat}`
+        `${nama} ${nij} ${whatsapp} ${alamat} ${d.sudah_spk || ""} ${d.spk_angkatan || ""}`
     )}"
     data-filter-darah="${escapeHtml(darah)}"
     data-filter-status-nikah="${escapeHtml(statusPernikahan)}"
@@ -3192,6 +3240,8 @@ snapshot.forEach(doc => {
     data-filter-kd-angkatan="${escapeHtml(d.pemuridan_kd_angkatan || "")}"
     data-filter-alpha="${escapeHtml(d.sudah_alpha || "")}"
     data-filter-alpha-angkatan="${escapeHtml(d.alpha_angkatan || "")}"
+    data-filter-spk="${escapeHtml(d.sudah_spk || "")}"
+    data-filter-spk-angkatan="${escapeHtml(d.spk_angkatan || "")}"
     data-filter-komsel="${escapeHtml(komsel)}"
 >
                     <td>
@@ -3650,6 +3700,8 @@ snapshot.forEach(doc => {
                             "
                         >
                             ${realViewField("Baptis", d.sudah_dibaptis)}
+                            ${realViewField("Kelas SPK", d.sudah_spk)}
+                            ${realViewField("Angkatan SPK", d.spk_angkatan)}
                             ${realViewField("Pemuridan KD", d.pemuridan_kd)}
                             ${realViewField("Angkatan KD", d.pemuridan_kd_angkatan)}
                             ${realViewField("Alpha", d.sudah_alpha)}
@@ -4748,6 +4800,10 @@ snapshot.forEach(doc => {
                     d.jenis_kelamin ||
                         "-",
 
+                    d.sudah_spk || "-",
+
+                    d.spk_angkatan || "-",
+
                     d.darah ||
                         d.gol_darah ||
                         "-",
@@ -5103,6 +5159,8 @@ snapshot.forEach(doc => {
                     "Email",
                     "Tgl Lahir",
                     "Jenis Kelamin",
+                    "Kelas SPK",
+                    "Angkatan SPK",
                     "Darah",
                     "Pekerjaan",
                     "WhatsApp",
@@ -6032,6 +6090,14 @@ snapshot.forEach(doc => {
                         rowValue =
                             row.dataset.filterBaptis ||
                             "";
+                    }
+
+                    if (filterType === "spk") {
+                        rowValue = row.dataset.filterSpk || "";
+                    }
+
+                    if (filterType === "spk-angkatan") {
+                        rowValue = row.dataset.filterSpkAngkatan || "";
                     }
 
                     if (
