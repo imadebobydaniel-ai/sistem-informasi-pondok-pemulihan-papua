@@ -79,6 +79,19 @@
         </div>
 
         <div class="form-group">
+            <label for="sudah_spk">Kelas SPK (Saya Pengikut Kristus)</label>
+            <select id="sudah_spk" onchange="toggleEditSPK()">
+                <option value="">-- Pilih --</option>
+                <option value="Sudah">Sudah</option>
+                <option value="Belum">Belum</option>
+            </select>
+        </div>
+        <div class="form-group" id="spk_angkatan_container" style="display:none;">
+            <label for="spk_angkatan">Angkatan SPK</label>
+            <input type="number" id="spk_angkatan" min="1" max="999999999" step="1" inputmode="numeric" placeholder="Contoh: 1">
+        </div>
+
+        <div class="form-group">
             <label>
                 Apakah Sudah Mengikuti Pengajaran Pemuridan KD
                 (Kingdom Discipleship)?
@@ -308,6 +321,7 @@
                 <option value="Koordinator Ibu">Koordinator Ibu</option>
                 <option value="Koordinator Profesi">Koordinator Profesi</option>
                 <option value="Koordinator Mahasiswa">Koordinator Mahasiswa</option>
+                <option value="Koordinator Area">Koordinator Area</option>
                 <option value="Koordinator Pelajar">Koordinator Pelajar</option>
                 <option value="Koordinator Sekolah minggu">Koordinator Sekolah minggu</option>
                 <option value="Koordinator Praise & Worship">Koordinator Praise & Worship</option>
@@ -491,6 +505,7 @@
     let txtProv = "", txtKota = "", txtKec = "", txtDesa = "";
     let originalMemberRegion = "";
     let originalChildData = [];
+    let originalSpkState = { status: "", angkatan: "" };
 
     async function verifyActiveEditAdmin(user = auth.currentUser) {
         if (!user || !auth.currentUser || auth.currentUser.uid !== user.uid) {
@@ -1128,6 +1143,17 @@
             angkatan.value = "";
         }
     }
+    function toggleEditSPK(clearHiddenValue = true) {
+        const status = document.getElementById("sudah_spk");
+        const container = document.getElementById("spk_angkatan_container");
+        const angkatan = document.getElementById("spk_angkatan");
+        if (!status || !container || !angkatan) return;
+        const visible = status.value === "Sudah";
+        container.style.display = visible ? "block" : "none";
+        angkatan.disabled = !visible;
+        angkatan.required = visible;
+        if (clearHiddenValue && !visible) angkatan.value = "";
+    }
     async function loadEditData() {
         initializeProfilePhotoWidget();
         try {
@@ -1136,6 +1162,10 @@
                 const data = doc.data();
                 const existingData = data;
                 originalChildData = Array.isArray(data.anak) ? data.anak : [];
+                originalSpkState = {
+                    status: Object.prototype.hasOwnProperty.call(data, "sudah_spk") ? String(data.sudah_spk ?? "") : "",
+                    angkatan: Object.prototype.hasOwnProperty.call(data, "spk_angkatan") ? String(data.spk_angkatan ?? "") : ""
+                };
 
                 document.getElementById('nama_lengkap').value =
                     data.nama ||
@@ -1150,6 +1180,10 @@
                     data.jenis_kelamin || '';
                 document.getElementById('sudah_dibaptis').value =
                     data.sudah_dibaptis || '';
+
+                document.getElementById('sudah_spk').value = data.sudah_spk || '';
+                document.getElementById('spk_angkatan').value = data.spk_angkatan || '';
+                toggleEditSPK(false);
 
                 document.getElementById('pemuridan_kd').value =
                     data.pemuridan_kd || '';
@@ -1884,6 +1918,19 @@ const emailNormalized = document.getElementById("email").value.trim().toLowerCas
                 last_update:
                     new Date().toISOString()
             };
+
+            const spkStatus = document.getElementById('sudah_spk').value;
+            const spkAngkatan = document.getElementById('spk_angkatan').value.trim();
+            const spkChanged = spkStatus !== originalSpkState.status || spkAngkatan !== originalSpkState.angkatan;
+            if (spkChanged) {
+                const validSudah = spkStatus === 'Sudah' && /^[1-9][0-9]{0,8}$/.test(spkAngkatan);
+                const validBelum = spkStatus === 'Belum' && spkAngkatan === '';
+                if (!validSudah && !validBelum) {
+                    throw new Error('Pilih status SPK yang valid. Jika Sudah, isi Angkatan dengan angka bulat positif maksimal 9 digit.');
+                }
+                updateData.sudah_spk = spkStatus;
+                updateData.spk_angkatan = spkStatus === 'Sudah' ? spkAngkatan : '';
+            }
 
             if (
                 profilePhotoUrl
