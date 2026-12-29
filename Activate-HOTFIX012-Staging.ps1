@@ -15,6 +15,7 @@ $WorkerName = 'sipapua-notification-sender-stg'
 $DatabaseName = 'sipapua-notifications-stg'
 $PoolId = 'sipapua-push-stg'
 $ProviderId = 'cf-hotfix012-stg'
+$WifDisplayName = 'SIPAPUA-H12-STG-Sender'
 $RoleId = 'sipapuaHotfix012PushSender'
 $RoleResource = "projects/$Project/roles/$RoleId"
 $ExpectedSiteKey = '6LcepNEtAAAAAFuRFqJWbzCbkdWXzKYf_xr7kQ_i'
@@ -28,6 +29,13 @@ $CreatedRelease = $false
 $CfToken = $null
 $OwnerAuthToken = $null
 $CreatedCfTokenId = $null
+$workerExists = $false
+
+foreach ($entry in @(@('Worker name',$WorkerName,63),@('D1 name',$DatabaseName,63),@('WIF pool ID',$PoolId,32),@('WIF provider ID',$ProviderId,32),@('IAM role ID',$RoleId,64),@('Firebase channel',$Channel,30))) {
+    if ($entry[1].Length -gt $entry[2]) { throw "$($entry[0]) exceeds its configured maximum length of $($entry[2])." }
+}
+if ($PoolId -cnotmatch '^[a-z0-9-]{4,32}$' -or $ProviderId -cnotmatch '^[a-z0-9-]{4,32}$') { throw 'WIF pool/provider IDs violate Google Cloud identifier syntax or length limits.' }
+if ($WifDisplayName.Length -gt 32) { throw 'WIF display name exceeds the Google Cloud 32 character limit.' }
 
 function Invoke-OwnerCli([string]$Exe, [string[]]$Arguments, [string]$Label) {
     $oldPreference = $ErrorActionPreference
@@ -110,6 +118,51 @@ function Find-TargetD1([object[]]$Inventory) {
     $uuid = [string](Get-ApiValue $matches[0] 'uuid')
     if (-not (Test-CloudflareD1Uuid $uuid)) { throw 'Existing staging D1 UUID is invalid; refusing to modify or create a database.' }
     return $matches[0]
+}
+
+function Get-WorkerCheckpoint([string]$ConfigPath, [string]$DatabaseId, [string]$ApiBase, [hashtable]$Headers) {
+    $text = Invoke-OwnerCli $Wrangler @('deployments','list','--name',$WorkerName,'--json','--config',$ConfigPath) 'Existing staging Worker deployment inventory'
+    $deploymentData = Convert-OwnerJson $text 'Existing staging Worker deployment inventory'
+    $deployments = @($deploymentData)
+    if (Test-ApiProperty $deploymentData 'result') { $deployments = @(Get-ApiValue $deploymentData 'result') }
+    if (-not $deployments.Count) { throw 'Existing Worker has no deployment metadata; refusing to replace or bootstrap it.' }
+    $latest = $deployments | Sort-Object { [string](Get-ApiValue $_ 'created_on') } | Select-Object -Last 1
+    $versions = @(Get-ApiValue $latest 'versions')
+    $active = @($versions | Where-Object { [double](Get-ApiValue $_ 'percentage') -eq 100 })
+    if ($active.Count -ne 1) { throw 'Existing Worker does not have exactly one 100% active version; refusing to modify it.' }
+    $versionId = [string](Get-ApiValue $active[0] 'version_id')
+    if ($versionId -notmatch '^[0-9a-fA-F-]{36}$') { throw 'Existing Worker active version ID is malformed; refusing to modify it.' }
+    $versionText = Invoke-OwnerCli $Wrangler @('versions','view',$versionId,'--name',$WorkerName,'--json','--config',$ConfigPath) 'Existing staging Worker active version read'
+    $version = Convert-OwnerJson $versionText 'Existing staging Worker active version read'
+    if (Test-ApiProperty $version 'result') { $version = Get-ApiValue $version 'result' }
+    $resources = Get-ApiValue $version 'resources'
+    $bindings = @(Get-ApiValue $resources 'bindings')
+    if (-not $bindings.Count) { throw 'Existing Worker version omitted bindings; refusing to infer checkpoint compatibility.' }
+    $unexpectedBindings = @($bindings | Where-Object { (Get-ApiValue $_ 'name') -notin @('DEVICE_DB','FIREBASE_PROJECT_ID','FIREBASE_PROJECT_NUMBER','FIREBASE_WEB_APP_ID','ALLOWED_ORIGIN','GOOGLE_FCM','DEVICE_TOKEN_ENCRYPTION_KEY') })
+    if ($unexpectedBindings.Count -gt 0) { throw 'Existing Worker contains bindings outside the approved HOTFIX-012 resource set; refusing to overwrite it.' }
+    $d1 = @($bindings | Where-Object { (Get-ApiValue $_ 'type') -ceq 'd1' -and (Get-ApiValue $_ 'name') -ceq 'DEVICE_DB' })
+    if ($d1.Count -ne 1 -or [string](Get-ApiValue $d1[0] 'id') -cne $DatabaseId) { throw 'Existing Worker D1 binding does not exactly match the verified staging database UUID.' }
+    $projectId = @($bindings | Where-Object { (Get-ApiValue $_ 'name') -ceq 'FIREBASE_PROJECT_ID' })
+    $projectNumber = @($bindings | Where-Object { (Get-ApiValue $_ 'name') -ceq 'FIREBASE_PROJECT_NUMBER' })
+    $webAppId = @($bindings | Where-Object { (Get-ApiValue $_ 'name') -ceq 'FIREBASE_WEB_APP_ID' })
+    $origin = @($bindings | Where-Object { (Get-ApiValue $_ 'name') -ceq 'ALLOWED_ORIGIN' })
+    if ($projectId.Count -ne 1 -or (Get-ApiValue $projectId[0] 'text') -cne $Project -or
+        $projectNumber.Count -ne 1 -or (Get-ApiValue $projectNumber[0] 'text') -cne $ProjectNumber -or
+        $webAppId.Count -ne 1 -or (Get-ApiValue $webAppId[0] 'text') -cne $WebAppId -or
+        $origin.Count -ne 1 -or [string](Get-ApiValue $origin[0] 'text') -notmatch '^https://sipapua-qr-stg-boby--hotfix012-notifications-rc01(?:-[a-z0-9-]+)?\.web\.app$') {
+        throw 'Existing Worker project/origin bindings do not match the approved staging channel; refusing to modify it.'
+    }
+    $workerRecord = Invoke-RestMethod -Method Get -Uri "$ApiBase/accounts/$CfAccountId/workers/workers/$WorkerName" -Headers $Headers -TimeoutSec 30
+    $workerResult = Get-ApiValue $workerRecord 'result'
+    $workerId = [string](Get-ApiValue $workerResult 'id')
+    if (-not (Test-ApiProperty $workerRecord 'success') -or (Get-ApiValue $workerRecord 'success') -ne $true -or $workerId -notmatch '^[A-Za-z0-9_-]{8,128}$') { throw 'Existing Worker metadata did not provide a valid immutable Worker ID.' }
+    $federated = @($bindings | Where-Object { (Get-ApiValue $_ 'name') -ceq 'GOOGLE_FCM' })
+    if ($federated.Count -gt 0 -and ($federated.Count -ne 1 -or (Get-ApiValue $federated[0] 'type') -cne 'federated_credential' -or (Get-ApiValue $federated[0] 'provider') -cne 'gcp' -or (Get-ApiValue $federated[0] 'workload_identity_provider') -cne "projects/$ProjectNumber/locations/global/workloadIdentityPools/$PoolId/providers/$ProviderId")) {
+        throw 'Existing Worker has a mismatched FCM federation binding; refusing to overwrite it.'
+    }
+    $secrets = @($bindings | Where-Object { (Get-ApiValue $_ 'name') -ceq 'DEVICE_TOKEN_ENCRYPTION_KEY' })
+    if ($secrets.Count -gt 0 -and ($secrets.Count -ne 1 -or (Get-ApiValue $secrets[0] 'type') -cne 'secret_text')) { throw 'Existing Worker token encryption binding has an unexpected type; refusing to replace it.' }
+    return [pscustomobject]@{ Id = $workerId; VersionId = $versionId; Origin = [string](Get-ApiValue $origin[0] 'text'); HasWif = ($federated.Count -eq 1); HasEncryptionKey = ($secrets.Count -eq 1) }
 }
 
 function Get-CloudflareSubscriptionInventory([hashtable]$Headers, [string]$ApiBase) {
@@ -372,10 +425,10 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     try {
         $existingWorker = Invoke-RestMethod -Method Get -Uri "$apiBase/accounts/$CfAccountId/workers/workers/$WorkerName" -Headers $headers -TimeoutSec 30
         if (-not (Test-ApiProperty $existingWorker 'success')) { throw 'Cloudflare Worker response omitted success; refusing to create or replace a Worker.' }
-        if ((Get-ApiValue $existingWorker 'success') -eq $true) { throw 'The HOTFIX-012 Worker name already exists. Refusing to replace an existing Worker.' }
-        throw 'Cloudflare Worker lookup returned an unsuccessful response without an HTTP 404; refusing to create or replace a Worker.'
+        if ((Get-ApiValue $existingWorker 'success') -eq $true) { $workerExists = $true }
+        else { throw 'Cloudflare Worker lookup returned an unsuccessful response without an HTTP 404; refusing to create or replace a Worker.' }
     } catch {
-        if ($_.Exception.Message -like '*already exists*') { throw }
+        if ($_.Exception.Message -like '*omitted success*' -or $_.Exception.Message -like '*unsuccessful response*') { throw }
         $status = 0
         if ($_.Exception.Response -and $_.Exception.Response.StatusCode) { $status = [int]$_.Exception.Response.StatusCode }
         if ($status -ne 404) { throw 'Worker metadata check failed; refusing to create or replace a Worker.' }
@@ -385,7 +438,7 @@ $siteIds = @($h12SiteRows | ForEach-Object {
 
     Write-Host "Preflight PASS | Firebase billing OFF | Firebase project $Project ($ProjectNumber) | Cloudflare Workers Free (no active WORKERS_PAID subscription) | account $CfAccountId"
 
-    # Refuse to reuse an existing D1 database with the same name.
+    # Read the exact remote D1 checkpoint before any D1 or Worker mutation.
     $d1ExamplePath = Join-Path $Candidate 'workers\sipapua-push-sender\wrangler.staging.bootstrap.example.jsonc'
     $d1InventoryPath = Join-Path $Candidate 'workers\sipapua-push-sender\wrangler.staging.inventory.jsonc'
     $d1Inventory = Get-Content -LiteralPath $d1ExamplePath -Raw | ConvertFrom-Json
@@ -393,6 +446,7 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     $d1Inventory | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $d1InventoryPath -Encoding utf8
     $d1Rows = @(Get-D1Inventory $d1InventoryPath)
     $existingD1 = Find-TargetD1 $d1Rows
+    if ($workerExists -and $null -eq $existingD1) { throw 'Existing staging Worker has no matching named D1 in the remote inventory; refusing to create a replacement database.' }
 
     # Verify the WIF pool, provider and role do not already contain a different trust/grant.
     $poolRows = @(Get-WifPoolList)
@@ -402,7 +456,7 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     if ($poolExists) {
         $providers = @(Get-WifProviderList)
         $provider = @($providers | Where-Object { $_.name -ceq $providerResource })
-        if ($provider.Count -gt 0) { throw 'The dedicated WIF provider ID already exists. Refusing to reuse or modify a provider before the new Worker identity is known.' }
+        if ($provider.Count -gt 0) { Write-Host 'WIF checkpoint | named provider exists; full trust and Worker subject verification is required before any update' }
     }
     $roles = @(Get-ProjectRoleList)
     $roleFullName = "projects/$Project/roles/$RoleId"
@@ -413,14 +467,9 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     }
     $preflightPolicy = Get-ProjectPolicy
     $preflightRoleBindings = @($preflightPolicy.bindings | Where-Object { $_.role -ceq $RoleResource })
-    if ($preflightRoleBindings.Count -gt 0) { throw 'The custom FCM role is already bound. Refusing to add or change any existing IAM principal.' }
+    if ($preflightRoleBindings.Count -gt 1) { throw 'Duplicate custom FCM role bindings exist; refusing to alter IAM policy.' }
 
-    # Stage-only API activation and new isolated D1/Worker bootstrap.
-    $enabledApis = Invoke-OwnerCli $Gcloud @('services','list','--enabled',"--project=$Project",'--format=value(config.name)','--verbosity=error') 'Google API enablement status read'
-    $requiredApis = @('iam.googleapis.com','sts.googleapis.com','fcm.googleapis.com')
-    $missingApis = @($requiredApis | Where-Object { $enabledApis -notmatch [regex]::Escape($_) })
-    if ($missingApis.Count -gt 0) { Invoke-OwnerCli $Gcloud (@('services','enable') + $missingApis + @("--project=$Project",'--quiet','--verbosity=error')) 'Staging IAM/FCM API enablement' | Out-Null }
-
+    # Stage-only API activation and isolated D1/Worker checkpoint recovery.
     $bootstrapPath = Join-Path $Candidate 'workers\sipapua-push-sender\wrangler.staging.bootstrap.jsonc'
     $finalPath = Join-Path $Candidate 'workers\sipapua-push-sender\wrangler.staging.jsonc'
     $bootstrap = Get-Content -LiteralPath (Join-Path $Candidate 'workers\sipapua-push-sender\wrangler.staging.bootstrap.example.jsonc') -Raw | ConvertFrom-Json
@@ -460,18 +509,34 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     if (-not (Test-CloudflareD1Uuid $databaseId)) { throw 'Cloudflare D1 list returned an invalid UUID for the staging database.' }
     $bootstrap.d1_databases[0].database_id = $databaseId
     $bootstrap | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $bootstrapPath -Encoding utf8
-    Invoke-OwnerCli $Wrangler @('deploy','--config',$bootstrapPath) 'Isolated staging Worker bootstrap deployment' | Out-Null
+    $workerCheckpoint = $null
+    if ($workerExists) {
+        $workerCheckpoint = Get-WorkerCheckpoint $d1InventoryPath $databaseId $apiBase $headers
+        $bootstrap.vars.ALLOWED_ORIGIN = $workerCheckpoint.Origin
+        Write-Host "Worker recovery | reused exact Worker $($workerCheckpoint.Id) | active version $($workerCheckpoint.VersionId) | matching D1 and staging project/origin bindings"
+    } else {
+        Invoke-OwnerCli $Wrangler @('deploy','--config',$bootstrapPath) 'Isolated staging Worker bootstrap deployment' | Out-Null
+    }
+
+    $enabledApis = Invoke-OwnerCli $Gcloud @('services','list','--enabled',"--project=$Project",'--format=value(config.name)','--verbosity=error') 'Google API enablement status read'
+    $requiredApis = @('iam.googleapis.com','sts.googleapis.com','fcm.googleapis.com')
+    $missingApis = @($requiredApis | Where-Object { $enabledApis -notmatch [regex]::Escape($_) })
+    if ($missingApis.Count -gt 0) { Invoke-OwnerCli $Gcloud (@('services','enable') + $missingApis + @("--project=$Project",'--quiet','--verbosity=error')) 'Staging IAM/FCM API enablement' | Out-Null }
 
     # Resolve the immutable new Worker ID after its first deployment, then pin WIF to that exact ID.
     try {
+      if ($null -ne $workerCheckpoint) {
+        $workerId = $workerCheckpoint.Id
+      } else {
         $workerRecord = Invoke-RestMethod -Method Get -Uri "$apiBase/accounts/$CfAccountId/workers/workers/$WorkerName" -Headers $headers -TimeoutSec 30
-    } catch { throw 'Could not resolve the new staging Worker ID; IAM grant was not created.' }
-    if (-not (Test-ApiProperty $workerRecord 'success') -or (Get-ApiValue $workerRecord 'success') -ne $true) {
+        if (-not (Test-ApiProperty $workerRecord 'success') -or (Get-ApiValue $workerRecord 'success') -ne $true) { throw 'Cloudflare Worker ID response was incomplete or unsuccessful; IAM grant was not created.' }
+        $workerResult = Get-ApiValue $workerRecord 'result'
+        $workerId = [string](Get-ApiValue $workerResult 'id')
+      }
+    } catch { throw 'Could not resolve or verify the staging Worker ID; IAM grant was not created.' }
+    if (-not $workerId -or $workerId -notmatch '^[A-Za-z0-9_-]{8,128}$') {
         throw 'Cloudflare Worker ID response was incomplete or unsuccessful; IAM grant was not created.'
     }
-    $workerResult = Get-ApiValue $workerRecord 'result'
-    $workerId = [string](Get-ApiValue $workerResult 'id')
-    if (-not $workerId -or $workerId -notmatch '^[A-Za-z0-9_-]{8,128}$') { throw 'Cloudflare returned an invalid staging Worker ID.' }
     $CfToken = $null
     $headers = $null
     $subject = "worker:$workerId"
@@ -479,16 +544,25 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     $attributeCondition = "assertion.sub == '$subject' && assertion.execution == 'deployed'"
 
     if (-not $poolExists) {
-        Invoke-OwnerCli $Gcloud @('iam','workload-identity-pools','create',$PoolId,"--project=$Project",'--location=global','--display-name=SIPAPUA-HOTFIX-012-staging-sender','--quiet','--verbosity=error') 'Dedicated staging WIF pool creation' | Out-Null
+        Invoke-OwnerCli $Gcloud @('iam','workload-identity-pools','create',$PoolId,"--project=$Project",'--location=global',"--display-name=$WifDisplayName",'--quiet','--verbosity=error') 'Dedicated staging WIF pool creation' | Out-Null
+    } else {
+        $poolDetailText = Invoke-OwnerCli $Gcloud @('iam','workload-identity-pools','describe',$PoolId,"--project=$Project",'--location=global','--format=json','--verbosity=error') 'Existing staging WIF pool verification'
+        $poolDetail = Convert-OwnerJson $poolDetailText 'Existing staging WIF pool verification'
+        if ((Get-ApiValue $poolDetail 'name') -cne $poolResource) { throw 'Existing WIF pool resource name does not match the approved ID; refusing to modify it.' }
+        if ((Get-ApiValue $poolDetail 'displayName') -cne $WifDisplayName) {
+            Invoke-OwnerCli $Gcloud @('iam','workload-identity-pools','update',$PoolId,"--project=$Project",'--location=global',"--display-name=$WifDisplayName",'--quiet','--verbosity=error') 'Approved WIF pool display-name correction' | Out-Null
+        }
     }
     $providers = @(Get-WifProviderList)
     $provider = @($providers | Where-Object { $_.name -ceq $providerResource })
     if ($provider.Count -eq 0) {
-        Invoke-OwnerCli $Gcloud @('iam','workload-identity-pools','providers','create-oidc',$ProviderId,"--project=$Project",'--location=global',"--workload-identity-pool=$PoolId",'--display-name=SIPAPUA-HOTFIX-012-staging-sender',"--issuer-uri=https://oidc.cloudflare.com/accounts/$CfAccountId/federated",'--attribute-mapping=google.subject=assertion.sub',"--attribute-condition=$attributeCondition",'--quiet','--verbosity=error') 'Dedicated staging WIF provider creation' | Out-Null
+        Invoke-OwnerCli $Gcloud @('iam','workload-identity-pools','providers','create-oidc',$ProviderId,"--project=$Project",'--location=global',"--workload-identity-pool=$PoolId","--display-name=$WifDisplayName","--issuer-uri=https://oidc.cloudflare.com/accounts/$CfAccountId/federated",'--attribute-mapping=google.subject=assertion.sub',"--attribute-condition=$attributeCondition",'--quiet','--verbosity=error') 'Dedicated staging WIF provider creation' | Out-Null
     } elseif ($provider[0].attributeCondition -cne $attributeCondition -or
         $provider[0].oidc.issuerUri -cne "https://oidc.cloudflare.com/accounts/$CfAccountId/federated" -or
         $provider[0].attributeMapping.'google.subject' -cne 'assertion.sub') {
         throw 'The existing named WIF provider is not pinned exactly to this staging Worker; it was not modified.'
+    } elseif ($provider[0].displayName -cne $WifDisplayName) {
+        Invoke-OwnerCli $Gcloud @('iam','workload-identity-pools','providers','update-oidc',$ProviderId,"--project=$Project",'--location=global',"--workload-identity-pool=$PoolId","--display-name=$WifDisplayName",'--quiet','--verbosity=error') 'Approved WIF provider display-name correction' | Out-Null
     }
 
     if ($roleRows.Count -eq 0) {
@@ -500,7 +574,7 @@ $siteIds = @($h12SiteRows | ForEach-Object {
         $members = @($binding.members)
         if ($members | Where-Object { $_ -cne $principal }) { throw 'The FCM custom role is already bound to another principal; no IAM binding was changed.' }
     }
-    if (-not ($roleBindings | Where-Object { @($_.members) -ccontains $principal })) {
+    if ($roleBindings.Count -eq 0) {
         Invoke-OwnerCli $Gcloud @('projects','add-iam-policy-binding',$Project,"--member=$principal","--role=$RoleResource",'--quiet','--verbosity=error') 'Exact staging Worker FCM IAM grant' | Out-Null
     }
 
@@ -522,9 +596,14 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     try { $rng.GetBytes($randomBytes) } finally { $rng.Dispose() }
     $key = [Convert]::ToBase64String($randomBytes)
     [Array]::Clear($randomBytes,0,$randomBytes.Length)
+    $secretText = Invoke-OwnerCli $Wrangler @('secret','list','--name',$WorkerName,'--format','json','--config',$bootstrapPath) 'Existing staging Worker secret inventory'
+    $secretRows = @(Convert-OwnerJson $secretText 'Existing staging Worker secret inventory')
+    $hasEncryptionKey = @($secretRows | Where-Object { (Get-ApiValue $_ 'name') -ceq 'DEVICE_TOKEN_ENCRYPTION_KEY' }).Count -eq 1
     try {
+      if (-not $hasEncryptionKey) {
         $key | & $Wrangler secret put DEVICE_TOKEN_ENCRYPTION_KEY --config $finalPath 2>$null
         if ($LASTEXITCODE -ne 0) { throw 'Staging device token encryption secret upload failed.' }
+      }
     } finally { $key = $null; Remove-Variable key -ErrorAction SilentlyContinue }
     Invoke-OwnerCli $Wrangler @('deploy','--config',$finalPath) 'Trusted staging push Worker deployment' | Out-Null
 
