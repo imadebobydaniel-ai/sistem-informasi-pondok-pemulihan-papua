@@ -1,0 +1,384 @@
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$Candidate = $PSScriptRoot
+$Workspace = Split-Path -Parent $Candidate
+$R1Release = Join-Path $Workspace 'HOTFIX011-R1-ADMIN-20261229\staging\hotfix011-r1-admin-rc01'
+$Project = 'sipapua-qr-stg-boby'
+$ProjectNumber = '1058899168814'
+$WebAppId = '1:1058899168814:web:fe1ce62b49b5378cc1d9bf'
+$FirebaseSite = 'sipapua-qr-stg-boby'
+$Channel = 'hotfix012-notifications-rc01'
+$CfAccountId = '7d3c39111c18d8d7dc9aee57197a32ad'
+$CfWorkersSubdomain = 'bobydaniel4'
+$WorkerName = 'sipapua-notification-sender-stg'
+$DatabaseName = 'sipapua-notifications-stg'
+$PoolId = 'sipapua-push-stg'
+$ProviderId = 'cf-hotfix012-stg'
+$RoleId = 'sipapuaHotfix012PushSender'
+$RoleResource = "projects/$Project/roles/$RoleId"
+$ExpectedSiteKey = '6LcepNEtAAAAAFuRFqJWbzCbkdWXzKYf_xr7kQ_i'
+$WorkerUrl = "https://$WorkerName.$CfWorkersSubdomain.workers.dev"
+$Wrangler = Join-Path $Workspace 'QR-BACKEND-WIF-R1\wrangler-cli\node_modules\.bin\wrangler.cmd'
+$Firebase = (Get-Command firebase.cmd -CommandType Application -ErrorAction Stop).Source
+$Gcloud = (Get-Command gcloud.cmd -CommandType Application -ErrorAction Stop).Source
+$Node = (Get-Command node.exe -CommandType Application -ErrorAction Stop).Source
+$TempRelease = Join-Path ([IO.Path]::GetTempPath()) ('sipapua-hotfix012-' + [guid]::NewGuid().ToString('N'))
+$CreatedRelease = $false
+$CfToken = $null
+$CfTokenPointer = [IntPtr]::Zero
+
+function Invoke-OwnerCli([string]$Exe, [string[]]$Arguments, [string]$Label) {
+    $oldPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $output = & $Exe @Arguments 2>&1
+        $exit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $oldPreference
+    }
+    if ($exit -ne 0) { throw "$Label failed; no later activation steps were run." }
+    return ($output -join [Environment]::NewLine)
+}
+
+function Convert-OwnerJson([string]$Text, [string]$Label) {
+    $objectStart = $Text.IndexOf('{')
+    $arrayStart = $Text.IndexOf('[')
+    $starts = @(@($objectStart,$arrayStart) | Where-Object { $_ -ge 0 })
+    if (-not $starts.Count) { throw "$Label returned no JSON metadata." }
+    $first = ($starts | Measure-Object -Minimum).Minimum
+    $last = [Math]::Max($Text.LastIndexOf('}'),$Text.LastIndexOf(']'))
+    if ($last -lt $first) { throw "$Label returned incomplete JSON metadata." }
+    try { return $Text.Substring($first, $last - $first + 1) | ConvertFrom-Json }
+    catch { throw "$Label returned invalid JSON metadata." }
+}
+
+function Get-WifPoolList {
+    $text = Invoke-OwnerCli $Gcloud @('iam','workload-identity-pools','list',"--project=$Project",'--location=global','--format=json','--verbosity=error') 'Google WIF pool inventory'
+    return Convert-OwnerJson $text 'Google WIF pool inventory'
+}
+
+function Get-WifProviderList {
+    $text = Invoke-OwnerCli $Gcloud @('iam','workload-identity-pools','providers','list',"--workload-identity-pool=$PoolId","--project=$Project",'--location=global','--format=json','--verbosity=error') 'Google WIF provider inventory'
+    return Convert-OwnerJson $text 'Google WIF provider inventory'
+}
+
+function Get-ProjectRoleList {
+    $text = Invoke-OwnerCli $Gcloud @('iam','roles','list',"--project=$Project",'--format=json','--verbosity=error') 'Google project role inventory'
+    return Convert-OwnerJson $text 'Google project role inventory'
+}
+
+function Get-ProjectPolicy {
+    $text = Invoke-OwnerCli $Gcloud @('projects','get-iam-policy',$Project,'--format=json','--verbosity=error') 'Google project IAM policy read'
+    return Convert-OwnerJson $text 'Google project IAM policy read'
+}
+
+function Publish-Preview([string]$FirebaseConfig) {
+    $text = Invoke-OwnerCli $Firebase @('hosting:channel:deploy',$Channel,'--project',$Project,'--config',$FirebaseConfig,'--no-authorized-domains','--non-interactive','--json') 'Firebase Hosting preview deployment'
+    $result = Convert-OwnerJson $text 'Firebase Hosting preview deployment'
+    if ($result.status -ne 'success') { throw 'Firebase did not confirm the staging preview deployment.' }
+    $url = [string]$result.result.$FirebaseSite.url
+    $url = $url.TrimEnd('/')
+    if ($url -cnotmatch '^https://sipapua-qr-stg-boby--hotfix012-notifications-rc01-[a-z0-9-]+\.web\.app$') {
+        throw 'Firebase returned an unexpected preview origin; activation stopped.'
+    }
+    return $url
+}
+
+function Get-ManifestFiles([string]$PublicRoot) {
+    $map = [ordered]@{}
+    foreach ($file in Get-ChildItem -LiteralPath $PublicRoot -File -Recurse -Force) {
+        if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'A symlink/reparse point is present in the Hosting package.' }
+        $relative = $file.FullName.Substring($PublicRoot.Length + 1).Replace('\','/')
+        $map[$relative] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    return $map
+}
+
+try {
+    if (-not (Test-Path -LiteralPath $Wrangler -PathType Leaf)) { throw 'Approved local Wrangler CLI was not found at QR-BACKEND-WIF-R1\wrangler-cli.' }
+    if (-not (Test-Path -LiteralPath (Join-Path $R1Release 'verify-manifest.cjs') -PathType Leaf)) { throw 'Accepted HOTFIX-011-R1 staging package is missing.' }
+    if (-not (Test-Path -LiteralPath (Join-Path $R1Release 'hotfix011-r1-staging-manifest.json') -PathType Leaf)) { throw 'Accepted HOTFIX-011-R1 staging manifest is missing.' }
+
+    $git = (Get-Command git.exe -CommandType Application -ErrorAction Stop).Source
+    $candidateCommit = (Invoke-OwnerCli $git @('-C',$Candidate,'rev-parse','HEAD') 'Candidate commit check').Trim()
+    Invoke-OwnerCli $git @('-C',$Candidate,'merge-base','--is-ancestor','bda446d974a4cb2a0d3b4eca69ff2bc8106dbd85',$candidateCommit) 'Owner-verified HOTFIX-012 ancestry check' | Out-Null
+
+    $r1Manifest = Get-Content -LiteralPath (Join-Path $R1Release 'hotfix011-r1-staging-manifest.json') -Raw | ConvertFrom-Json
+    if ($r1Manifest.hostingSite -cne $FirebaseSite -or $r1Manifest.stagingProject -cne $Project -or
+        $r1Manifest.publicDirectory -cne 'public' -or $r1Manifest.deploymentScope -cne 'hosting-preview-only' -or
+        $r1Manifest.functionsIncluded -ne $false) { throw 'HOTFIX-011-R1 Hosting metadata does not match the approved staging-only target.' }
+    Invoke-OwnerCli $Node @((Join-Path $R1Release 'verify-manifest.cjs')) 'Accepted HOTFIX-011-R1 manifest verification' | Out-Null
+
+    # Read-only identity and billing gates run before any resource creation.
+    Invoke-OwnerCli $Firebase @('login:list') 'Firebase CLI authentication check' | Out-Null
+    $activeGcloud = (Invoke-OwnerCli $Gcloud @('auth','list','--filter=status:ACTIVE','--format=value(account)','--verbosity=error') 'Google CLI authentication check').Trim()
+    if (-not $activeGcloud) { throw 'No active Owner Google account was found.' }
+    $projectMetadata = Convert-OwnerJson (Invoke-OwnerCli $Gcloud @('projects','describe',$Project,'--format=json','--verbosity=error') 'Firebase staging project metadata read') 'Firebase staging project metadata read'
+    if ([string]$projectMetadata.projectNumber -cne $ProjectNumber) { throw 'Firebase staging project number differs from the accepted R1 metadata.' }
+    $billing = Convert-OwnerJson (Invoke-OwnerCli $Gcloud @('billing','projects','describe',$Project,'--format=json','--verbosity=error') 'Firebase billing status read') 'Firebase billing status read'
+    if ($billing.billingEnabled -ne $false -or -not [string]::IsNullOrEmpty([string]$billing.billingAccountName)) {
+        throw 'Firebase billing is enabled or linked. Staging activation stopped without changing billing.'
+    }
+
+    $firebaseApps = Convert-OwnerJson (Invoke-OwnerCli $Firebase @('apps:list','WEB','--project',$Project,'--json') 'Firebase Web App metadata read') 'Firebase Web App metadata read'
+    $apps = @($firebaseApps.result | Where-Object { $_.appId -ceq $WebAppId })
+    if ($firebaseApps.status -ne 'success' -or $apps.Count -ne 1) { throw 'The verified staging Firebase Web App ID was not found exactly once.' }
+    $sites = Convert-OwnerJson (Invoke-OwnerCli $Firebase @('hosting:sites:list','--project',$Project,'--json') 'Firebase Hosting site metadata read') 'Firebase Hosting site metadata read'
+    $siteIds = @($sites.result | ForEach-Object { if ($_.siteId) { [string]$_.siteId } elseif ($_.name) { ([string]$_.name -split '/')[-1] } })
+    if ($sites.status -ne 'success' -or $siteIds -cnotcontains $FirebaseSite) { throw 'The accepted staging Hosting site is not present in the verified Firebase project.' }
+
+    $wranglerIdentity = Invoke-OwnerCli $Wrangler @('whoami') 'Cloudflare Wrangler identity check'
+    if ($wranglerIdentity -notmatch [regex]::Escape($CfAccountId)) { throw 'Wrangler is not authenticated to the verified staging Cloudflare account.' }
+
+    # A masked, read-only Cloudflare token is used only to read Billing and Worker script metadata.
+    # Required token scopes: Account Billing:Read and Workers Scripts:Read. No write scope is used here.
+    $secureToken = Read-Host 'Cloudflare read-only API token (Billing:Read + Workers Scripts:Read)' -AsSecureString
+    $CfTokenPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureToken)
+    $CfToken = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($CfTokenPointer)
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($CfTokenPointer)
+    $CfTokenPointer = [IntPtr]::Zero
+    $headers = @{ Authorization = "Bearer $CfToken" }
+    $subscriptions = @()
+    $page = 1
+    do {
+        try {
+            $response = Invoke-RestMethod -Method Get -Uri "https://api.cloudflare.com/client/v4/accounts/$CfAccountId/subscriptions?page=$page&per_page=50" -Headers $headers -TimeoutSec 30
+        } catch { throw 'Cloudflare Billing:Read verification failed; plan status could not be proven.' }
+        if ($response.success -ne $true) { throw 'Cloudflare subscription API did not confirm a successful read.' }
+        $subscriptions += @($response.result)
+        $total = [int]$response.result_info.total_count
+        $page++
+    } while (($page - 1) * 50 -lt $total)
+    $activeWorkersPaid = @($subscriptions | Where-Object {
+        $_.rate_plan.id -ieq 'WORKERS_PAID' -and $_.state -notin @('Cancelled','Expired')
+    })
+    if ($activeWorkersPaid.Count -gt 0) { throw 'Cloudflare reports an active Workers Paid subscription; no resource activation was performed.' }
+
+    try {
+        $existingWorker = Invoke-RestMethod -Method Get -Uri "https://api.cloudflare.com/client/v4/accounts/$CfAccountId/workers/workers/$WorkerName" -Headers $headers -TimeoutSec 30
+        if ($existingWorker.success -eq $true) { throw 'The HOTFIX-012 Worker name already exists. Refusing to replace an existing Worker.' }
+    } catch {
+        if ($_.Exception.Message -like '*already exists*') { throw }
+        $status = 0
+        if ($_.Exception.Response -and $_.Exception.Response.StatusCode) { $status = [int]$_.Exception.Response.StatusCode }
+        if ($status -ne 404) { throw 'Worker metadata check failed; refusing to create or replace a Worker.' }
+    }
+    $vapidKey = (Read-Host 'Verified staging FCM Web Push VAPID public key').Trim()
+    if ($vapidKey -notmatch '^[A-Za-z0-9_-]{80,120}$') { throw 'The staging VAPID public key format was not valid; activation stopped before cloud writes.' }
+
+    Write-Host "Preflight PASS | Firebase billing OFF | Firebase project $Project ($ProjectNumber) | Cloudflare Workers Free (no active WORKERS_PAID subscription) | account $CfAccountId"
+
+    # Refuse to reuse an existing D1 database with the same name.
+    $d1ExamplePath = Join-Path $Candidate 'workers\sipapua-push-sender\wrangler.staging.bootstrap.example.jsonc'
+    $d1InventoryPath = Join-Path $Candidate 'workers\sipapua-push-sender\wrangler.staging.inventory.jsonc'
+    $d1Inventory = Get-Content -LiteralPath $d1ExamplePath -Raw | ConvertFrom-Json
+    $d1Inventory.PSObject.Properties.Remove('d1_databases')
+    $d1Inventory | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $d1InventoryPath -Encoding utf8
+    $d1ListText = Invoke-OwnerCli $Wrangler @('d1','list','--json','--config',$d1InventoryPath) 'Cloudflare D1 inventory read'
+    $d1List = Convert-OwnerJson $d1ListText 'Cloudflare D1 inventory read'
+    $d1Rows = if ($d1List.result) { @($d1List.result) } else { @($d1List) }
+    if (@($d1Rows | Where-Object { $_.name -ceq $DatabaseName }).Count -gt 0) { throw 'The staging D1 name already exists. Refusing to reuse or overwrite an existing database.' }
+
+    # Verify the WIF pool, provider and role do not already contain a different trust/grant.
+    $poolRows = @(Get-WifPoolList)
+    $poolResource = "projects/$ProjectNumber/locations/global/workloadIdentityPools/$PoolId"
+    $poolExists = @($poolRows | Where-Object { $_.name -ceq $poolResource }).Count -gt 0
+    $providerResource = "$poolResource/providers/$ProviderId"
+    if ($poolExists) {
+        $providers = @(Get-WifProviderList)
+        $provider = @($providers | Where-Object { $_.name -ceq $providerResource })
+        if ($provider.Count -gt 0) { throw 'The dedicated WIF provider ID already exists. Refusing to reuse or modify a provider before the new Worker identity is known.' }
+    }
+    $roles = @(Get-ProjectRoleList)
+    $roleFullName = "projects/$Project/roles/$RoleId"
+    $roleRows = @($roles | Where-Object { $_.name -ceq $roleFullName })
+    if ($roleRows.Count -gt 1) { throw 'Duplicate custom IAM role metadata was returned.' }
+    if ($roleRows.Count -eq 1 -and (@($roleRows[0].includedPermissions).Count -ne 1 -or $roleRows[0].includedPermissions[0] -cne 'cloudmessaging.messages.create')) {
+        throw 'The custom IAM role exists with permissions broader than the approved FCM send permission; it will not be modified.'
+    }
+    $preflightPolicy = Get-ProjectPolicy
+    $preflightRoleBindings = @($preflightPolicy.bindings | Where-Object { $_.role -ceq $RoleResource })
+    if ($preflightRoleBindings.Count -gt 0) { throw 'The custom FCM role is already bound. Refusing to add or change any existing IAM principal.' }
+
+    # Stage-only API activation and new isolated D1/Worker bootstrap.
+    $enabledApis = Invoke-OwnerCli $Gcloud @('services','list','--enabled',"--project=$Project",'--format=value(config.name)','--verbosity=error') 'Google API enablement status read'
+    $requiredApis = @('iam.googleapis.com','sts.googleapis.com','fcm.googleapis.com')
+    $missingApis = @($requiredApis | Where-Object { $enabledApis -notmatch [regex]::Escape($_) })
+    if ($missingApis.Count -gt 0) { Invoke-OwnerCli $Gcloud (@('services','enable') + $missingApis + @("--project=$Project",'--quiet','--verbosity=error')) 'Staging IAM/FCM API enablement' | Out-Null }
+
+    $bootstrapPath = Join-Path $Candidate 'workers\sipapua-push-sender\wrangler.staging.bootstrap.jsonc'
+    $finalPath = Join-Path $Candidate 'workers\sipapua-push-sender\wrangler.staging.jsonc'
+    $bootstrap = Get-Content -LiteralPath (Join-Path $Candidate 'workers\sipapua-push-sender\wrangler.staging.bootstrap.example.jsonc') -Raw | ConvertFrom-Json
+    $bootstrap.account_id = $CfAccountId
+    $bootstrap.workers_dev = $true
+    $bootstrap.vars.FIREBASE_PROJECT_NUMBER = $ProjectNumber
+    $bootstrap.vars.FIREBASE_WEB_APP_ID = $WebAppId
+    $bootstrap.vars.ALLOWED_ORIGIN = 'https://sipapua-qr-stg-boby--hotfix012-notifications-rc01-bootstrap.web.app'
+    $bootstrap.d1_databases[0].database_id = 'OWNER_REPLACES_AFTER_CREATE'
+    $bootstrap | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $bootstrapPath -Encoding utf8
+
+    $createdD1 = Invoke-OwnerCli $Wrangler @('d1','create',$DatabaseName,'--json','--config',$d1InventoryPath) 'New staging D1 creation'
+    $createdD1Json = Convert-OwnerJson $createdD1 'New staging D1 creation'
+    $databaseId = [string]$createdD1Json.uuid
+    if (-not $databaseId) { $databaseId = [string]$createdD1Json.result.uuid }
+    if ($databaseId -cnotmatch '^[0-9a-f]{32}$') { throw 'Cloudflare did not return a valid new staging D1 ID.' }
+    $bootstrap.d1_databases[0].database_id = $databaseId
+    $bootstrap | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $bootstrapPath -Encoding utf8
+    Invoke-OwnerCli $Wrangler @('deploy','--config',$bootstrapPath) 'Isolated staging Worker bootstrap deployment' | Out-Null
+
+    # Resolve the immutable new Worker ID after its first deployment, then pin WIF to that exact ID.
+    try {
+        $workerRecord = Invoke-RestMethod -Method Get -Uri "https://api.cloudflare.com/client/v4/accounts/$CfAccountId/workers/workers/$WorkerName" -Headers $headers -TimeoutSec 30
+    } catch { throw 'Could not resolve the new staging Worker ID; IAM grant was not created.' }
+    $workerId = [string]$workerRecord.result.id
+    if ($workerRecord.success -ne $true -or $workerId -notmatch '^[A-Za-z0-9_-]{8,128}$') { throw 'Cloudflare returned an invalid staging Worker ID.' }
+    $CfToken = $null
+    $headers = $null
+    $subject = "worker:$workerId"
+    $principal = "principal://iam.googleapis.com/projects/$ProjectNumber/locations/global/workloadIdentityPools/$PoolId/subject/$subject"
+    $attributeCondition = "assertion.sub == '$subject' && assertion.execution == 'deployed'"
+
+    if (-not $poolExists) {
+        Invoke-OwnerCli $Gcloud @('iam','workload-identity-pools','create',$PoolId,"--project=$Project",'--location=global','--display-name=SIPAPUA-HOTFIX-012-staging-sender','--quiet','--verbosity=error') 'Dedicated staging WIF pool creation' | Out-Null
+    }
+    $providers = @(Get-WifProviderList)
+    $provider = @($providers | Where-Object { $_.name -ceq $providerResource })
+    if ($provider.Count -eq 0) {
+        Invoke-OwnerCli $Gcloud @('iam','workload-identity-pools','providers','create-oidc',$ProviderId,"--project=$Project",'--location=global',"--workload-identity-pool=$PoolId",'--display-name=SIPAPUA-HOTFIX-012-staging-sender',"--issuer-uri=https://oidc.cloudflare.com/accounts/$CfAccountId/federated",'--attribute-mapping=google.subject=assertion.sub',"--attribute-condition=$attributeCondition",'--quiet','--verbosity=error') 'Dedicated staging WIF provider creation' | Out-Null
+    } elseif ($provider[0].attributeCondition -cne $attributeCondition -or
+        $provider[0].oidc.issuerUri -cne "https://oidc.cloudflare.com/accounts/$CfAccountId/federated" -or
+        $provider[0].attributeMapping.'google.subject' -cne 'assertion.sub') {
+        throw 'The existing named WIF provider is not pinned exactly to this staging Worker; it was not modified.'
+    }
+
+    if ($roleRows.Count -eq 0) {
+        Invoke-OwnerCli $Gcloud @('iam','roles','create',$RoleId,"--project=$Project",'--title=SIPAPUA-HOTFIX-012-FCM-sender','--description=Send FCM messages only','--permissions=cloudmessaging.messages.create','--stage=GA','--quiet','--verbosity=error') 'Narrow FCM custom role creation' | Out-Null
+    }
+    $policy = Get-ProjectPolicy
+    $roleBindings = @($policy.bindings | Where-Object { $_.role -ceq $RoleResource })
+    foreach ($binding in $roleBindings) {
+        $members = @($binding.members)
+        if ($members | Where-Object { $_ -cne $principal }) { throw 'The FCM custom role is already bound to another principal; no IAM binding was changed.' }
+    }
+    if (-not ($roleBindings | Where-Object { @($_.members) -ccontains $principal })) {
+        Invoke-OwnerCli $Gcloud @('projects','add-iam-policy-binding',$Project,"--member=$principal","--role=$RoleResource",'--quiet','--verbosity=error') 'Exact staging Worker FCM IAM grant' | Out-Null
+    }
+
+    # Initialize the new D1 database remotely (not Wrangler's local SQLite database).
+    Invoke-OwnerCli $Wrangler @('d1','execute',$DatabaseName,'--remote','--file',(Join-Path $Candidate 'workers\sipapua-push-sender\schema.sql'),'--config',$bootstrapPath) 'Remote staging D1 schema initialization' | Out-Null
+
+    $final = Get-Content -LiteralPath (Join-Path $Candidate 'workers\sipapua-push-sender\wrangler.staging.example.jsonc') -Raw | ConvertFrom-Json
+    $final.account_id = $CfAccountId
+    $final.workers_dev = $true
+    $final.vars.FIREBASE_PROJECT_NUMBER = $ProjectNumber
+    $final.vars.FIREBASE_WEB_APP_ID = $WebAppId
+    $final.vars.ALLOWED_ORIGIN = $bootstrap.vars.ALLOWED_ORIGIN
+    $final.d1_databases[0].database_id = $databaseId
+    $final.federated_credentials[0].workload_identity_provider = "projects/$ProjectNumber/locations/global/workloadIdentityPools/$PoolId/providers/$ProviderId"
+    $final | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $finalPath -Encoding utf8
+
+    $randomBytes = New-Object byte[] 32
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($randomBytes) } finally { $rng.Dispose() }
+    $key = [Convert]::ToBase64String($randomBytes)
+    [Array]::Clear($randomBytes,0,$randomBytes.Length)
+    try {
+        $key | & $Wrangler secret put DEVICE_TOKEN_ENCRYPTION_KEY --config $finalPath 2>$null
+        if ($LASTEXITCODE -ne 0) { throw 'Staging device token encryption secret upload failed.' }
+    } finally { $key = $null; Remove-Variable key -ErrorAction SilentlyContinue }
+    Invoke-OwnerCli $Wrangler @('deploy','--config',$finalPath) 'Trusted staging push Worker deployment' | Out-Null
+
+    # Build an isolated Hosting package from the accepted R1 public baseline and only the HOTFIX-012 overlay.
+    New-Item -ItemType Directory -Path $TempRelease | Out-Null
+    $CreatedRelease = $true
+    $publicRoot = Join-Path $TempRelease 'public'
+    Copy-Item -LiteralPath (Join-Path $R1Release 'public') -Destination $publicRoot -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $R1Release 'firebase.json') -Destination (Join-Path $TempRelease 'firebase.json') -Force
+    $overlay = @('menu.html','portal-media.html','sipapua-app-check.js','firebase-messaging-sw.js','notification/push-client.js')
+    foreach ($relative in $overlay) {
+        $source = Join-Path $Candidate $relative
+        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing HOTFIX-012 approved overlay: $relative" }
+        $destination = Join-Path $publicRoot $relative
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+        Copy-Item -LiteralPath $source -Destination $destination -Force
+    }
+
+    $publicFirebaseConfig = @"
+/* Public Firebase client configuration for the isolated staging project. */
+self.SIPAPUA_FIREBASE_CONFIG = Object.freeze({
+  apiKey: 'AIzaSyA6_YU30GWzKH07HQeK387KwGcNeCSRkaM',
+  authDomain: 'sipapua-qr-stg-boby.firebaseapp.com',
+  projectId: 'sipapua-qr-stg-boby',
+  storageBucket: 'sipapua-qr-stg-boby.firebasestorage.app',
+  messagingSenderId: '1058899168814',
+  appId: '1:1058899168814:web:fe1ce62b49b5378cc1d9bf'
+});
+self.SIPAPUA_APP_CHECK_CONFIG = Object.freeze({
+  provider: 'recaptcha-enterprise',
+  siteKey: '$ExpectedSiteKey'
+});
+self.SIPAPUA_PUSH_ENDPOINT = '$WorkerUrl';
+self.SIPAPUA_PUSH_VAPID_KEY = '$vapidKey';
+"@
+    [IO.File]::WriteAllText((Join-Path $publicRoot 'sipapua-fcm-public-config.js'),$publicFirebaseConfig,[Text.UTF8Encoding]::new($false))
+
+    $firebaseConfigPath = Join-Path $TempRelease 'firebase.json'
+    $hostingConfig = Get-Content -LiteralPath $firebaseConfigPath -Raw | ConvertFrom-Json
+    if (($hostingConfig.PSObject.Properties.Name -join ',') -cne 'hosting' -or $hostingConfig.hosting.site -cne $FirebaseSite -or $hostingConfig.hosting.public -cne 'public') {
+        throw 'Isolated publication config must contain only the verified Hosting site and public directory.'
+    }
+    $cspHeader = @($hostingConfig.hosting.headers | ForEach-Object { $_.headers } | Where-Object { $_.key -ceq 'Content-Security-Policy' }) | Select-Object -First 1
+    if (-not $cspHeader) { throw 'Accepted staging CSP header was not found.' }
+    if ($cspHeader.value -notmatch [regex]::Escape($WorkerUrl)) { $cspHeader.value += " $WorkerUrl" }
+    $hostingConfig | ConvertTo-Json -Depth 40 | Set-Content -LiteralPath $firebaseConfigPath -Encoding utf8
+
+    $manifestFiles = Get-ManifestFiles $publicRoot
+    $manifest = [ordered]@{
+        release = 'HOTFIX-012-STAGING'
+        candidate = $candidateCommit
+        stagingProject = $Project
+        hostingSite = $FirebaseSite
+        previewChannel = $Channel
+        deploymentScope = 'hosting-preview-only'
+        functionsIncluded = $false
+        firestoreRulesIncluded = $false
+        publicFileCount = $manifestFiles.Count
+        files = $manifestFiles
+    }
+    $manifestPath = Join-Path $TempRelease 'hotfix012-staging-manifest.json'
+    [IO.File]::WriteAllText($manifestPath,($manifest | ConvertTo-Json -Depth 40),[Text.UTF8Encoding]::new($false))
+    $manifestCheck = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    $checkFiles = Get-ManifestFiles $publicRoot
+    if ($manifestCheck.publicFileCount -ne $checkFiles.Count) { throw 'HOTFIX-012 Hosting manifest count changed before deploy.' }
+    foreach ($entry in $manifestFiles.GetEnumerator()) {
+        if ($checkFiles[$entry.Key] -cne $entry.Value) { throw "HOTFIX-012 Hosting manifest hash mismatch: $($entry.Key)" }
+    }
+    Write-Host "Manifest verified | $($manifestFiles.Count) public assets | Hosting-only | $FirebaseSite | $Channel"
+
+    # First preview gives Firebase's exact channel origin. The sender still rejects it until pinned below.
+    $previewUrl = Publish-Preview $firebaseConfigPath
+    $final.vars.ALLOWED_ORIGIN = $previewUrl
+    $final | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $finalPath -Encoding utf8
+    Invoke-OwnerCli $Wrangler @('deploy','--config',$finalPath) 'Exact-origin staging Worker redeployment' | Out-Null
+    $confirmedUrl = Publish-Preview $firebaseConfigPath
+    if ($confirmedUrl -cne $previewUrl) { throw 'Firebase preview origin changed during final publication; sender origin policy needs Owner review.' }
+
+    Write-Host "IAM principal: $principal"
+    Write-Host "IAM role: $RoleResource (cloudmessaging.messages.create only)"
+    Write-Host "Staging preview: $confirmedUrl"
+    Write-Host 'Verified gates: Firebase billing OFF; Cloudflare Workers Free; R1 Hosting site; staging Firebase App ID; isolated Worker and D1 only.'
+} finally {
+    if ($CfTokenPointer -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($CfTokenPointer); $CfTokenPointer = [IntPtr]::Zero }
+    $CfToken = $null
+    if ($CreatedRelease -and (Test-Path -LiteralPath $TempRelease)) {
+        $resolvedTemp = (Resolve-Path -LiteralPath $TempRelease).ProviderPath
+        $tempLeaf = Split-Path -Leaf $resolvedTemp
+        if ($resolvedTemp -eq $TempRelease -and $tempLeaf -match '^sipapua-hotfix012-[0-9a-f]{32}$' -and
+            -not ((Get-Item -LiteralPath $resolvedTemp).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Remove-Item -LiteralPath $resolvedTemp -Recurse -Force
+        }
+    }
+    $inventoryPath = Join-Path $Candidate 'workers\sipapua-push-sender\wrangler.staging.inventory.jsonc'
+    if (Test-Path -LiteralPath $inventoryPath) { Remove-Item -LiteralPath $inventoryPath -Force }
+}

@@ -1,86 +1,44 @@
-# HOTFIX-012 Owner activation guide
+# HOTFIX-012 staging activation
 
-This guide prepares a separate staging sender. It does not deploy anything by itself. The current candidate has no deployed sender, no device tokens, and no cloud IAM changes. Run commands only in an Owner-authenticated PowerShell session. Keep billing disabled; stop if a CLI asks to enable billing, change plans, or exceed free quotas.
-
-## 1. Stage-only configuration
-
-Open PowerShell in the HOTFIX-012 candidate directory and set values only after verifying them in the existing Firebase/Cloudflare accounts:
+Run the single staging activation script from the HOTFIX-012 candidate directory in an Owner-authenticated PowerShell session:
 
 ```powershell
-$Project = 'sipapua-qr-stg-boby'
-$ProjectNumber = 'REPLACE_WITH_FIREBASE_PROJECTS_DESCRIBE_RESULT'
-$WebAppId = 'REPLACE_WITH_VERIFIED_STAGING_WEB_APP_ID'
-$CloudflareAccountId = 'REPLACE_WITH_OWNER_CLOUDFLARE_ACCOUNT_ID'
-$StagingOrigin = 'REPLACE_WITH_EXACT_FIREBASE_PREVIEW_ORIGIN'
-$Config = 'workers/sipapua-push-sender/wrangler.staging.jsonc'
-$Template = 'workers/sipapua-push-sender/wrangler.staging.example.jsonc'
-$BootstrapConfig = 'workers/sipapua-push-sender/wrangler.staging.bootstrap.jsonc'
-$BootstrapTemplate = 'workers/sipapua-push-sender/wrangler.staging.bootstrap.example.jsonc'
-$env:CLOUDFLARE_ACCOUNT_ID = $CloudflareAccountId
-Copy-Item $Template $Config -Force
-Copy-Item $BootstrapTemplate $BootstrapConfig -Force
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Activate-HOTFIX012-Staging.ps1
 ```
 
-Create the local, ignored `wrangler.staging.jsonc` by replacing template values with the verified project number, app ID, preview origin, and D1 ID returned by the commands below. Do not put Cloudflare tokens, Google keys, or FCM tokens in this file. Firebase web API keys, App Check site keys, VAPID public keys, and Worker URLs are public client configuration, not sender credentials.
+The script verifies the candidate descends from the pushed `bda446d` revision and validates the accepted R1 Hosting manifest. It reads live Firebase project, app, Hosting, and billing metadata and Cloudflare account, Worker, and subscription metadata before making changes. It stops if Firebase billing is enabled or linked, if Cloudflare reports an active `WORKERS_PAID` subscription, or if any identity/resource check is inconclusive. The workspace sandbox could not read the Owner Firebase/gcloud credentials, so live billing and plan status have not been asserted here; the script performs those Owner-side checks before any resource creation.
 
-Deploy this isolated Worker once using the bootstrap config (which intentionally has no `federated_credentials` entry) so Cloudflare assigns its Worker ID. Keep `GOOGLE_FCM` unavailable during bootstrap; the code returns 503 until the binding exists. Add only this new worker's D1 binding and public variables. Never add a route or binding to an existing SIPAPUA Worker.
+## Verified staging identities
 
-```powershell
-npx wrangler d1 create sipapua-notifications-stg
-npx wrangler deploy --config $BootstrapConfig
-npx wrangler deployments status --name sipapua-notification-sender-stg
+| Service | Verified value |
+| --- | --- |
+| Firebase project and Hosting site | `sipapua-qr-stg-boby` |
+| Firebase project number | `1058899168814` |
+| Firebase Web App ID | `1:1058899168814:web:fe1ce62b49b5378cc1d9bf` |
+| Cloudflare account ID | `7d3c39111c18d8d7dc9aee57197a32ad` |
+| Cloudflare Workers subdomain | `bobydaniel4` |
+| WIF pool | `sipapua-push-stg` |
+| WIF provider | `cf-hotfix012-stg` |
+| New Worker | `sipapua-notification-sender-stg` |
+| New D1 database | `sipapua-notifications-stg` |
+| Hosting preview channel | `hotfix012-notifications-rc01` |
+
+The script uses only the existing Firebase staging Hosting site and its accepted R1 Hosting package as the base, overlays the HOTFIX-012 frontend files, and publishes a Hosting preview. It creates no production resources, does not deploy Firebase Functions or Firestore Rules, and does not change existing Cloudflare Workers or IAM grants. D1 schema initialization uses Wrangler `d1 execute --remote`.
+
+## Exact IAM grant
+
+The script creates one project custom role with only `cloudmessaging.messages.create`, then binds it only to the new Worker principal after checking the exact Worker ID and checking that this role has no existing bindings:
+
+```text
+Principal: principal://iam.googleapis.com/projects/1058899168814/locations/global/workloadIdentityPools/sipapua-push-stg/subject/worker:<new-staging-worker-id>
+Role:      projects/sipapua-qr-stg-boby/roles/sipapuaHotfix012PushSender
+Permission: cloudmessaging.messages.create
 ```
 
-Read the Worker ID from Cloudflare Workers & Pages → `sipapua-notification-sender-stg` → Settings → General. Use that exact ID below. The new worker should have no route; use its `workers.dev` URL as the browser endpoint.
+The WIF provider condition pins the same immutable Worker subject and requires `assertion.execution == 'deployed'`. No service account key or broad predefined role is used.
 
-## 2. Least-privilege Google trust
+## Owner inputs
 
-Verify that the staging project is not billing-linked before continuing. These commands enable only IAM, STS, and FCM APIs; they do not create compute resources. If any command proposes billing activation, stop.
+The script prompts for a temporary Cloudflare API token using PowerShell’s secure prompt. Give that token only `Account Billing:Read` and `Workers Scripts:Read`; the script uses it for read-only plan and Worker inventory calls. It also prompts for the staging Firebase Web Push VAPID public key. Do not paste private keys or sender credentials. The token is not printed or written to disk. Generated local Wrangler configuration is ignored by Git.
 
-```powershell
-gcloud projects describe $Project --format='value(projectNumber)'
-gcloud beta billing projects describe $Project
-gcloud services enable iam.googleapis.com sts.googleapis.com fcm.googleapis.com --project=$Project
-gcloud iam workload-identity-pools create sipapua-push-stg --project=$Project --location=global --display-name='SIPAPUA HOTFIX-012 staging sender'
-gcloud iam workload-identity-pools providers create-oidc cf-hotfix012-stg --project=$Project --location=global --workload-identity-pool=sipapua-push-stg --display-name='SIPAPUA HOTFIX-012 staging sender' --issuer-uri="https://oidc.cloudflare.com/accounts/$CloudflareAccountId/federated" --attribute-mapping='google.subject=assertion.sub' --attribute-condition="assertion.sub == 'worker:REPLACE_WITH_EXACT_STAGING_WORKER_ID' && assertion.execution == 'deployed'"
-gcloud iam roles create sipapuaHotfix012PushSender --project=$Project --title='SIPAPUA HOTFIX-012 FCM sender' --description='Send FCM messages only' --permissions=cloudmessaging.messages.create --stage=GA
-$ProjectNumber = (gcloud projects describe $Project --format='value(projectNumber)').Trim()
-$Principal = "principal://iam.googleapis.com/projects/$ProjectNumber/locations/global/workloadIdentityPools/workers/subject/worker:REPLACE_WITH_EXACT_STAGING_WORKER_ID"
-gcloud projects add-iam-policy-binding $Project --member=$Principal --role="projects/$Project/roles/sipapuaHotfix012PushSender"
-```
-
-This uses direct WIF access: no service account and no JSON credential. `cloudmessaging.messages.create` is the only granted permission. The WIF provider condition is restricted to the new deployed staging Worker ID. Do not use a broad `roles/editor`, `roles/firebase.admin`, or `roles/owner` grant. See Cloudflare's [Google Cloud federation guide](https://developers.cloudflare.com/workers/configuration/federated-credentials/google-cloud/) and Google's [FCM IAM permissions](https://docs.cloud.google.com/iam/docs/roles-permissions/firebasecloudmessaging).
-
-Set the exact provider resource in `wrangler.staging.jsonc` to `projects/$ProjectNumber/locations/global/workloadIdentityPools/sipapua-push-stg/providers/cf-hotfix012-stg`, restore the documented `federated_credentials` entry with `provider: "gcp"` and that `workload_identity_provider`, then apply the encryption key without echoing it:
-
-```powershell
-$key = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-$key | npx wrangler secret put DEVICE_TOKEN_ENCRYPTION_KEY --config $Config
-Remove-Variable key
-npx wrangler d1 execute sipapua-notifications-stg --config $Config --file workers/sipapua-push-sender/schema.sql
-npx wrangler deploy --config $Config
-```
-
-## 3. Stage web client and Hosting preview
-
-Copy `sipapua-fcm-public-config.staging.example.js` to `sipapua-fcm-public-config.js` in the isolated staging release checkout. Fill the verified staging Firebase web config, registered App Check Enterprise site key, FCM VAPID public key, and new staging Worker's `workers.dev` URL. Register only the exact preview origin in `$StagingOrigin`; the sender rejects all other origins. Do not copy any sender credential into the web file.
-
-Use the already approved R1 staging Hosting target/configuration and keep its existing publish allowlist. Run Hosting-only preview publication; do not include Functions, Firestore Rules, or Worker deployment in this command:
-
-```powershell
-firebase hosting:channel:deploy hotfix012-notifications-rc01 --project sipapua-qr-stg-boby --only REPLACE_WITH_VERIFIED_EXISTING_STAGING_HOSTING_TARGET
-```
-
-Replace the target placeholder with the exact existing R1 staging Hosting target from the approved release evidence; this repository snapshot has no `.firebaserc` or Hosting target, so it must not be guessed. `--only` here names a Hosting target (not the word `hosting`). Record the returned preview URL, update `$StagingOrigin` and the Worker variable, deploy only the new staging Worker, then republish the same Hosting preview with the completed public config. Confirm the App Check token audience is the staging Web App ID before accepting requests.
-
-## 4. Candidate GitHub push (Owner-authenticated)
-
-Restore the committed production-default `sipapua-fcm-public-config.js` before staging or pushing source. Then:
-
-```powershell
-git remote set-url origin https://github.com/imadebobydaniel-ai/sistem-informasi-pondok-pemulihan-papua.git
-git push -u origin hotfix/012-integrated-notifications-20261229
-gh pr create --base main --head hotfix/012-integrated-notifications-20261229 --title 'HOTFIX-012 integrated Inbox notifications' --body 'Adds opt-in web FCM client, isolated trusted sender, and mocked sender tests. Staging and mobile delivery remain pending Owner verification.'
-```
-
-No production deployment is authorized by this guide. Do not create a production sender/IAM grant or send a production broadcast without separate Owner authorization.
+If a preflight check fails, the script stops and reports the check. Do not override its billing, resource-collision, manifest, identity, or IAM guards. Re-running after a partial cloud error may require Owner review because already-created staging resources are intentionally not overwritten or deleted.
