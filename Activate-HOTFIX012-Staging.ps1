@@ -147,7 +147,7 @@ function Get-CloudflareSubscriptionInventory([hashtable]$Headers, [string]$ApiBa
     if ($null -ne $expectedPages -and $page -ne [Math]::Max(1,$expectedPages)) {
         throw 'Cloudflare subscription pagination did not reach total_pages; plan status could not be proven.'
     }
-    return ,$allRows.ToArray()
+    return $allRows.ToArray()
 }
 
 function Get-WifPoolList {
