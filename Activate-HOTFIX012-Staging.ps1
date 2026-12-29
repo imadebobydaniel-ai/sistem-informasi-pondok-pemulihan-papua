@@ -28,7 +28,6 @@ $CreatedRelease = $false
 $CfToken = $null
 $OwnerAuthToken = $null
 $CreatedCfTokenId = $null
-$CfTokenPointer = [IntPtr]::Zero
 
 function Invoke-OwnerCli([string]$Exe, [string[]]$Arguments, [string]$Label) {
     $oldPreference = $ErrorActionPreference
@@ -53,6 +52,102 @@ function Convert-OwnerJson([string]$Text, [string]$Label) {
     if ($last -lt $first) { throw "$Label returned incomplete JSON metadata." }
     try { return $Text.Substring($first, $last - $first + 1) | ConvertFrom-Json }
     catch { throw "$Label returned invalid JSON metadata." }
+}
+
+function Test-ApiProperty([object]$Object, [string]$Name) {
+    if ($null -eq $Object) { return $false }
+    return $null -ne $Object.PSObject.Properties[$Name]
+}
+
+function Get-ApiValue([object]$Object, [string]$Name) {
+    if (-not (Test-ApiProperty $Object $Name)) { return $null }
+    return $Object.PSObject.Properties[$Name].Value
+}
+
+function Get-CloudflareSubscriptionInventory([hashtable]$Headers, [string]$ApiBase) {
+    $allRows = [Collections.Generic.List[object]]::new()
+    $page = 1
+    $pageSize = 50
+    $expectedTotal = $null
+    $expectedPages = $null
+    do {
+        try {
+            $response = Invoke-RestMethod -Method Get -Uri "$ApiBase/accounts/$CfAccountId/subscriptions?page=$page&per_page=$pageSize" -Headers $Headers -TimeoutSec 30
+        } catch { throw 'Cloudflare Billing:Read verification failed; plan status could not be proven.' }
+
+        $successValue = Get-ApiValue $response 'success'
+        if (-not (Test-ApiProperty $response 'success') -or $successValue -ne $true) {
+            throw 'Cloudflare subscription response was incomplete or unsuccessful; plan status could not be proven.'
+        }
+        $resultProperty = $response.PSObject.Properties['result']
+        if ($null -eq $resultProperty) {
+            throw 'Cloudflare subscription response omitted result; plan status could not be proven.'
+        }
+        $pageRowsValue = $resultProperty.Value
+        if ([object]::ReferenceEquals($pageRowsValue,$null)) { throw 'Cloudflare subscription response contained a null result; plan status could not be proven.' }
+        $pageRows = @($pageRowsValue)
+        if ($pageRows.Count -gt $pageSize) { throw 'Cloudflare returned more subscription rows than requested; plan status could not be proven.' }
+
+        $resultInfo = Get-ApiValue $response 'result_info'
+        if ($null -ne $resultInfo) {
+            if (Test-ApiProperty $resultInfo 'total_count') {
+                $rawTotal = Get-ApiValue $resultInfo 'total_count'
+                $parsedTotal = 0L
+                if (-not [long]::TryParse([string]$rawTotal,[ref]$parsedTotal) -or $parsedTotal -lt 0) {
+                    throw 'Cloudflare returned an invalid subscription total_count; plan status could not be proven.'
+                }
+                if ($null -ne $expectedTotal -and $expectedTotal -ne $parsedTotal) {
+                    throw 'Cloudflare subscription total_count changed during pagination; plan status could not be proven.'
+                }
+                $expectedTotal = $parsedTotal
+            }
+            if (Test-ApiProperty $resultInfo 'total_pages') {
+                $rawPages = Get-ApiValue $resultInfo 'total_pages'
+                $parsedPages = 0
+                if (-not [int]::TryParse([string]$rawPages,[ref]$parsedPages) -or $parsedPages -lt 0) {
+                    throw 'Cloudflare returned an invalid subscription total_pages; plan status could not be proven.'
+                }
+                if ($null -ne $expectedPages -and $expectedPages -ne $parsedPages) {
+                    throw 'Cloudflare subscription total_pages changed during pagination; plan status could not be proven.'
+                }
+                $expectedPages = $parsedPages
+            }
+        }
+
+        foreach ($row in $pageRows) { $allRows.Add($row) }
+        if ($null -ne $expectedTotal -and $allRows.Count -gt $expectedTotal) {
+            throw 'Cloudflare returned more subscription rows than total_count; plan status could not be proven.'
+        }
+        if ($null -ne $expectedPages) {
+            if ($expectedPages -eq 0) {
+                if ($page -ne 1 -or $allRows.Count -ne 0) { throw 'Cloudflare returned inconsistent empty pagination metadata.' }
+                $hasNextPage = $false
+            } else {
+                $hasNextPage = $page -lt $expectedPages
+                if ($hasNextPage -and $pageRows.Count -eq 0) { throw 'Cloudflare omitted an expected subscription page; plan status could not be proven.' }
+            }
+        } elseif ($null -ne $expectedTotal) {
+            $hasNextPage = $allRows.Count -lt $expectedTotal
+            if ($hasNextPage -and $pageRows.Count -eq 0) { throw 'Cloudflare omitted subscription rows declared by total_count.' }
+        } else {
+            # APIs may omit all pagination metadata. A short page is the documented end marker;
+            # a full page requires another request, and an empty/nonterminal page is rejected.
+            $hasNextPage = $pageRows.Count -eq $pageSize
+        }
+
+        if ($hasNextPage) {
+            $page++
+            if ($page -gt 10000) { throw 'Cloudflare subscription pagination exceeded the safety limit; plan status could not be proven.' }
+        }
+    } while ($hasNextPage)
+
+    if ($null -ne $expectedTotal -and $allRows.Count -ne $expectedTotal) {
+        throw 'Cloudflare subscription pagination did not reach total_count; plan status could not be proven.'
+    }
+    if ($null -ne $expectedPages -and $page -ne [Math]::Max(1,$expectedPages)) {
+        throw 'Cloudflare subscription pagination did not reach total_pages; plan status could not be proven.'
+    }
+    return ,$allRows.ToArray()
 }
 
 function Get-WifPoolList {
@@ -166,23 +261,39 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     $apiBase = 'https://api.cloudflare.com/client/v4'
     try {
         $permissionResponse = Invoke-RestMethod -Method Get -Uri "$apiBase/user/tokens/permission_groups" -Headers $ownerHeaders -TimeoutSec 30
-        $billingPermission = @($permissionResponse.result | Where-Object { $_.name -ceq 'Billing Read' -and @($_.scopes) -contains 'com.cloudflare.api.account' -and $_.is_selectable -ne $false }) | Select-Object -First 1
-        $workerPermission = @($permissionResponse.result | Where-Object { $_.name -ceq 'Workers Scripts Read' -and @($_.scopes) -contains 'com.cloudflare.api.account' -and $_.is_selectable -ne $false }) | Select-Object -First 1
-        if ($permissionResponse.success -eq $true -and $billingPermission -and $workerPermission) {
+        $permissionResultProperty = if (Test-ApiProperty $permissionResponse 'result') { $permissionResponse.PSObject.Properties['result'] } else { $null }
+        $permissionRows = if ($null -ne $permissionResultProperty) { @($permissionResultProperty.Value) } else { @() }
+        $permissionSuccess = Get-ApiValue $permissionResponse 'success'
+        $billingPermission = $null
+        $workerPermission = $null
+        foreach ($permissionRow in $permissionRows) {
+            $permissionName = [string](Get-ApiValue $permissionRow 'name')
+            $permissionScopes = @(Get-ApiValue $permissionRow 'scopes')
+            $permissionSelectable = Get-ApiValue $permissionRow 'is_selectable'
+            if ($permissionSelectable -ne $true) { continue }
+            if ($permissionScopes -cnotcontains 'com.cloudflare.api.account') { continue }
+            if ($permissionName -ceq 'Billing Read') { $billingPermission = $permissionRow }
+            if ($permissionName -ceq 'Workers Scripts Read') { $workerPermission = $permissionRow }
+        }
+        if ($permissionSuccess -eq $true -and $billingPermission -and $workerPermission) {
+            $billingPermissionId = [string](Get-ApiValue $billingPermission 'id')
+            $workerPermissionId = [string](Get-ApiValue $workerPermission 'id')
+            if (-not $billingPermissionId -or -not $workerPermissionId) { throw 'Cloudflare permission metadata omitted a required permission ID.' }
             $tokenRequest = @{
                 name = 'SIPAPUA HOTFIX-012 staging read-only preflight'
                 policies = @(@{
                     effect = 'allow'
                     resources = @{ "com.cloudflare.api.account.$CfAccountId" = '*' }
-                    permission_groups = @(@{ id = [string]$billingPermission.id },@{ id = [string]$workerPermission.id })
+                    permission_groups = @(@{ id = $billingPermissionId },@{ id = $workerPermissionId })
                 })
                 expires_on = [DateTime]::UtcNow.AddMinutes(30).ToString("yyyy-MM-ddTHH:mm:ssZ")
             }
             try {
                 $createdToken = Invoke-RestMethod -Method Post -Uri "$apiBase/user/tokens" -Headers $ownerHeaders -ContentType 'application/json' -Body ($tokenRequest | ConvertTo-Json -Depth 12 -Compress) -TimeoutSec 30
-                if ($createdToken.success -eq $true) {
-                    $CreatedCfTokenId = [string]$createdToken.result.id
-                    $CfToken = [string]$createdToken.result.value
+                $createdTokenResult = Get-ApiValue $createdToken 'result'
+                if ((Get-ApiValue $createdToken 'success') -eq $true -and $null -ne $createdTokenResult) {
+                    $CreatedCfTokenId = [string](Get-ApiValue $createdTokenResult 'id')
+                    $CfToken = [string](Get-ApiValue $createdTokenResult 'value')
                     if ($CreatedCfTokenId -and $CfToken) { $headers = @{ Authorization = "Bearer $CfToken" } }
                 }
             } catch {
@@ -193,25 +304,28 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     } catch {
         # Token permission inventory is optional; read-only account verification below is not.
     }
-    $subscriptions = @()
-    $page = 1
-    do {
-        try {
-            $response = Invoke-RestMethod -Method Get -Uri "$apiBase/accounts/$CfAccountId/subscriptions?page=$page&per_page=50" -Headers $headers -TimeoutSec 30
-        } catch { throw 'Cloudflare Billing:Read verification failed; plan status could not be proven.' }
-        if ($response.success -ne $true) { throw 'Cloudflare subscription API did not confirm a successful read.' }
-        $subscriptions += @($response.result)
-        $total = [int]$response.result_info.total_count
-        $page++
-    } while (($page - 1) * 50 -lt $total)
+    $subscriptions = @(Get-CloudflareSubscriptionInventory $headers $apiBase)
+    foreach ($subscription in $subscriptions) {
+        $ratePlan = Get-ApiValue $subscription 'rate_plan'
+        $planId = [string](Get-ApiValue $ratePlan 'id')
+        $subscriptionState = [string](Get-ApiValue $subscription 'state')
+        if (-not $planId -or -not $subscriptionState) {
+            throw 'Cloudflare returned an incomplete subscription row; plan status could not be proven.'
+        }
+    }
     $activeWorkersPaid = @($subscriptions | Where-Object {
-        $_.rate_plan.id -ieq 'WORKERS_PAID' -and $_.state -notin @('Cancelled','Expired')
+        $ratePlan = Get-ApiValue $_ 'rate_plan'
+        $planId = [string](Get-ApiValue $ratePlan 'id')
+        $subscriptionState = [string](Get-ApiValue $_ 'state')
+        $planId -ieq 'WORKERS_PAID' -and $subscriptionState -notin @('Cancelled','Expired')
     })
     if ($activeWorkersPaid.Count -gt 0) { throw 'Cloudflare reports an active Workers Paid subscription; no resource activation was performed.' }
 
     try {
         $existingWorker = Invoke-RestMethod -Method Get -Uri "$apiBase/accounts/$CfAccountId/workers/workers/$WorkerName" -Headers $headers -TimeoutSec 30
-        if ($existingWorker.success -eq $true) { throw 'The HOTFIX-012 Worker name already exists. Refusing to replace an existing Worker.' }
+        if (-not (Test-ApiProperty $existingWorker 'success')) { throw 'Cloudflare Worker response omitted success; refusing to create or replace a Worker.' }
+        if ((Get-ApiValue $existingWorker 'success') -eq $true) { throw 'The HOTFIX-012 Worker name already exists. Refusing to replace an existing Worker.' }
+        throw 'Cloudflare Worker lookup returned an unsuccessful response without an HTTP 404; refusing to create or replace a Worker.'
     } catch {
         if ($_.Exception.Message -like '*already exists*') { throw }
         $status = 0
@@ -231,8 +345,14 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     $d1Inventory | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $d1InventoryPath -Encoding utf8
     $d1ListText = Invoke-OwnerCli $Wrangler @('d1','list','--json','--config',$d1InventoryPath) 'Cloudflare D1 inventory read'
     $d1List = Convert-OwnerJson $d1ListText 'Cloudflare D1 inventory read'
-    $d1Rows = if ($d1List.result) { @($d1List.result) } else { @($d1List) }
-    if (@($d1Rows | Where-Object { $_.name -ceq $DatabaseName }).Count -gt 0) { throw 'The staging D1 name already exists. Refusing to reuse or overwrite an existing database.' }
+    $d1ResultProperty = if (Test-ApiProperty $d1List 'result') { $d1List.PSObject.Properties['result'] } else { $null }
+    $d1Rows = if ($null -ne $d1ResultProperty) { @($d1ResultProperty.Value) } else { @($d1List) }
+    foreach ($d1Row in $d1Rows) {
+        if (-not (Test-ApiProperty $d1Row 'name') -or -not (Get-ApiValue $d1Row 'name')) {
+            throw 'Cloudflare D1 inventory contained a row without a database name; refusing to create a database.'
+        }
+    }
+    if (@($d1Rows | Where-Object { (Get-ApiValue $_ 'name') -ceq $DatabaseName }).Count -gt 0) { throw 'The staging D1 name already exists. Refusing to reuse or overwrite an existing database.' }
 
     # Verify the WIF pool, provider and role do not already contain a different trust/grant.
     $poolRows = @(Get-WifPoolList)
@@ -274,8 +394,8 @@ $siteIds = @($h12SiteRows | ForEach-Object {
 
     $createdD1 = Invoke-OwnerCli $Wrangler @('d1','create',$DatabaseName,'--json','--config',$d1InventoryPath) 'New staging D1 creation'
     $createdD1Json = Convert-OwnerJson $createdD1 'New staging D1 creation'
-    $databaseId = [string]$createdD1Json.uuid
-    if (-not $databaseId) { $databaseId = [string]$createdD1Json.result.uuid }
+    $databaseId = [string](Get-ApiValue $createdD1Json 'uuid')
+    if (-not $databaseId) { $createdD1Result = Get-ApiValue $createdD1Json 'result'; $databaseId = [string](Get-ApiValue $createdD1Result 'uuid') }
     if ($databaseId -cnotmatch '^[0-9a-f]{32}$') { throw 'Cloudflare did not return a valid new staging D1 ID.' }
     $bootstrap.d1_databases[0].database_id = $databaseId
     $bootstrap | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $bootstrapPath -Encoding utf8
@@ -285,8 +405,12 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     try {
         $workerRecord = Invoke-RestMethod -Method Get -Uri "$apiBase/accounts/$CfAccountId/workers/workers/$WorkerName" -Headers $headers -TimeoutSec 30
     } catch { throw 'Could not resolve the new staging Worker ID; IAM grant was not created.' }
-    $workerId = [string]$workerRecord.result.id
-    if ($workerRecord.success -ne $true -or $workerId -notmatch '^[A-Za-z0-9_-]{8,128}$') { throw 'Cloudflare returned an invalid staging Worker ID.' }
+    if (-not (Test-ApiProperty $workerRecord 'success') -or (Get-ApiValue $workerRecord 'success') -ne $true) {
+        throw 'Cloudflare Worker ID response was incomplete or unsuccessful; IAM grant was not created.'
+    }
+    $workerResult = Get-ApiValue $workerRecord 'result'
+    $workerId = [string](Get-ApiValue $workerResult 'id')
+    if (-not $workerId -or $workerId -notmatch '^[A-Za-z0-9_-]{8,128}$') { throw 'Cloudflare returned an invalid staging Worker ID.' }
     $CfToken = $null
     $headers = $null
     $subject = "worker:$workerId"
@@ -423,7 +547,6 @@ self.SIPAPUA_PUSH_VAPID_KEY = '$vapidKey';
     Write-Host "Staging preview: $confirmedUrl"
     Write-Host 'Verified gates: Firebase billing OFF; Cloudflare Workers Free; R1 Hosting site; staging Firebase App ID; isolated Worker and D1 only.'
 } finally {
-    if ($CfTokenPointer -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($CfTokenPointer); $CfTokenPointer = [IntPtr]::Zero }
     if ($CreatedCfTokenId -and $OwnerAuthToken) {
         try {
             $ownerHeaders = @{ Authorization = "Bearer $OwnerAuthToken" }
