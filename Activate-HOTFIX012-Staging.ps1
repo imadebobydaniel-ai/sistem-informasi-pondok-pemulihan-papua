@@ -81,6 +81,20 @@ function Get-ApiValue([object]$Object, [string]$Name) {
     return $Object.PSObject.Properties[$Name].Value
 }
 
+function Get-WorkerBindingApiProjection([object]$Binding) {
+    $id = Get-ApiValue $Binding 'id'
+    if (-not $id) { $id = Get-ApiValue $Binding 'database_id' }
+    $text = if ((Get-ApiValue $Binding 'type') -ceq 'plain_text') { [string](Get-ApiValue $Binding 'text') } else { '' }
+    return [ordered]@{
+        name = [string](Get-ApiValue $Binding 'name')
+        type = [string](Get-ApiValue $Binding 'type')
+        text = $text
+        id = [string]$id
+        provider = [string](Get-ApiValue $Binding 'provider')
+        workload_identity_provider = [string](Get-ApiValue $Binding 'workload_identity_provider')
+    }
+}
+
 function Test-CloudflareD1Uuid([string]$Uuid) {
     return $Uuid -cmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
 }
@@ -120,7 +134,11 @@ function Find-TargetD1([object[]]$Inventory) {
     return $matches[0]
 }
 
-function Get-WorkerCheckpoint([string]$ConfigPath, [string]$DatabaseId, [string]$ApiBase, [hashtable]$Headers) {
+function Get-WorkerCheckpoint([string]$ConfigPath, [string]$DatabaseId, [string]$ApiBase, [hashtable]$Headers, [string]$BootstrapOrigin) {
+    $workerRecord = Invoke-RestMethod -Method Get -Uri "$ApiBase/accounts/$CfAccountId/workers/workers/$WorkerName" -Headers $Headers -TimeoutSec 30
+    $workerResult = Get-ApiValue $workerRecord 'result'
+    $workerId = [string](Get-ApiValue $workerResult 'id')
+    if (-not (Test-ApiProperty $workerRecord 'success') -or (Get-ApiValue $workerRecord 'success') -ne $true -or $workerId -notmatch '^[A-Za-z0-9_-]{8,128}$') { throw 'Existing Worker metadata did not provide a valid immutable Worker ID.' }
     $text = Invoke-OwnerCli $Wrangler @('deployments','list','--name',$WorkerName,'--json','--config',$ConfigPath) 'Existing staging Worker deployment inventory'
     $deploymentData = Convert-OwnerJson $text 'Existing staging Worker deployment inventory'
     $deployments = @($deploymentData)
@@ -135,34 +153,68 @@ function Get-WorkerCheckpoint([string]$ConfigPath, [string]$DatabaseId, [string]
     $versionText = Invoke-OwnerCli $Wrangler @('versions','view',$versionId,'--name',$WorkerName,'--json','--config',$ConfigPath) 'Existing staging Worker active version read'
     $version = Convert-OwnerJson $versionText 'Existing staging Worker active version read'
     if (Test-ApiProperty $version 'result') { $version = Get-ApiValue $version 'result' }
+    if ([string](Get-ApiValue $version 'id') -cne $versionId) { throw 'Wrangler versions view returned a version ID different from the active deployment version.' }
     $resources = Get-ApiValue $version 'resources'
     $bindings = @(Get-ApiValue $resources 'bindings')
     if (-not $bindings.Count) { throw 'Existing Worker version omitted bindings; refusing to infer checkpoint compatibility.' }
+    $versionApiResponse = Invoke-RestMethod -Method Get -Uri "$ApiBase/accounts/$CfAccountId/workers/workers/$workerId/versions/$versionId" -Headers $Headers -TimeoutSec 30
+    if (-not (Test-ApiProperty $versionApiResponse 'success') -or (Get-ApiValue $versionApiResponse 'success') -ne $true) { throw 'Cloudflare Worker Version API did not confirm a successful version read.' }
+    $apiVersion = Get-ApiValue $versionApiResponse 'result'
+    if ([string](Get-ApiValue $apiVersion 'id') -cne $versionId) { throw 'Cloudflare Worker Version API returned a version ID different from the active deployment version.' }
+    $apiResources = Get-ApiValue $apiVersion 'resources'
+    $apiBindings = @(Get-ApiValue $apiResources 'bindings')
+    if (-not $apiBindings.Count) { throw 'Cloudflare Worker Version API omitted bindings; refusing to infer checkpoint compatibility.' }
+    $apiBindingMismatches = [Collections.Generic.List[string]]::new()
+    $bindingNames = @(@($bindings | ForEach-Object { [string](Get-ApiValue $_ 'name') }) + @($apiBindings | ForEach-Object { [string](Get-ApiValue $_ 'name') }) | Sort-Object -Unique)
+    foreach ($bindingName in $bindingNames) {
+        $wranglerRows = @($bindings | Where-Object { (Get-ApiValue $_ 'name') -ceq $bindingName })
+        $apiRows = @($apiBindings | Where-Object { (Get-ApiValue $_ 'name') -ceq $bindingName })
+        if ($wranglerRows.Count -ne $apiRows.Count) { $apiBindingMismatches.Add("$bindingName count Wrangler=$($wranglerRows.Count), API=$($apiRows.Count)"); continue }
+        if ($wranglerRows.Count -eq 1) {
+            $wranglerProjection = Get-WorkerBindingApiProjection $wranglerRows[0] | ConvertTo-Json -Depth 8 -Compress
+            $apiProjection = Get-WorkerBindingApiProjection $apiRows[0] | ConvertTo-Json -Depth 8 -Compress
+            if ($wranglerProjection -cne $apiProjection) { $apiBindingMismatches.Add("$bindingName metadata differs between Wrangler and Worker Version API") }
+        }
+    }
+    if ($apiBindingMismatches.Count -gt 0) { throw ('Wrangler/Worker Version API binding mismatch: ' + ($apiBindingMismatches -join '; ') + '. Worker was not modified.') }
     $unexpectedBindings = @($bindings | Where-Object { (Get-ApiValue $_ 'name') -notin @('DEVICE_DB','FIREBASE_PROJECT_ID','FIREBASE_PROJECT_NUMBER','FIREBASE_WEB_APP_ID','ALLOWED_ORIGIN','GOOGLE_FCM','DEVICE_TOKEN_ENCRYPTION_KEY') })
     if ($unexpectedBindings.Count -gt 0) { throw 'Existing Worker contains bindings outside the approved HOTFIX-012 resource set; refusing to overwrite it.' }
     $d1 = @($bindings | Where-Object { (Get-ApiValue $_ 'type') -ceq 'd1' -and (Get-ApiValue $_ 'name') -ceq 'DEVICE_DB' })
-    if ($d1.Count -ne 1 -or [string](Get-ApiValue $d1[0] 'id') -cne $DatabaseId) { throw 'Existing Worker D1 binding does not exactly match the verified staging database UUID.' }
-    $projectId = @($bindings | Where-Object { (Get-ApiValue $_ 'name') -ceq 'FIREBASE_PROJECT_ID' })
-    $projectNumber = @($bindings | Where-Object { (Get-ApiValue $_ 'name') -ceq 'FIREBASE_PROJECT_NUMBER' })
-    $webAppId = @($bindings | Where-Object { (Get-ApiValue $_ 'name') -ceq 'FIREBASE_WEB_APP_ID' })
-    $origin = @($bindings | Where-Object { (Get-ApiValue $_ 'name') -ceq 'ALLOWED_ORIGIN' })
-    if ($projectId.Count -ne 1 -or (Get-ApiValue $projectId[0] 'text') -cne $Project -or
-        $projectNumber.Count -ne 1 -or (Get-ApiValue $projectNumber[0] 'text') -cne $ProjectNumber -or
-        $webAppId.Count -ne 1 -or (Get-ApiValue $webAppId[0] 'text') -cne $WebAppId -or
-        $origin.Count -ne 1 -or [string](Get-ApiValue $origin[0] 'text') -notmatch '^https://sipapua-qr-stg-boby--hotfix012-notifications-rc01(?:-[a-z0-9-]+)?\.web\.app$') {
-        throw 'Existing Worker project/origin bindings do not match the approved staging channel; refusing to modify it.'
+    $boundDatabaseId = if ($d1.Count -eq 1) { Get-ApiValue $d1[0] 'id' } else { $null }
+    if (-not $boundDatabaseId -and $d1.Count -eq 1) { $boundDatabaseId = Get-ApiValue $d1[0] 'database_id' }
+    if ($d1.Count -ne 1 -or [string]$boundDatabaseId -cne $DatabaseId) { throw 'Existing Worker D1 binding does not exactly match the verified staging database UUID.' }
+    $expectedText = [ordered]@{
+        FIREBASE_PROJECT_ID = $Project
+        FIREBASE_PROJECT_NUMBER = $ProjectNumber
+        FIREBASE_WEB_APP_ID = $WebAppId
     }
-    $workerRecord = Invoke-RestMethod -Method Get -Uri "$ApiBase/accounts/$CfAccountId/workers/workers/$WorkerName" -Headers $Headers -TimeoutSec 30
-    $workerResult = Get-ApiValue $workerRecord 'result'
-    $workerId = [string](Get-ApiValue $workerResult 'id')
-    if (-not (Test-ApiProperty $workerRecord 'success') -or (Get-ApiValue $workerRecord 'success') -ne $true -or $workerId -notmatch '^[A-Za-z0-9_-]{8,128}$') { throw 'Existing Worker metadata did not provide a valid immutable Worker ID.' }
+    $bindingMismatches = [Collections.Generic.List[string]]::new()
+    foreach ($name in $expectedText.Keys) {
+        $rows = @($bindings | Where-Object { (Get-ApiValue $_ 'name') -ceq $name })
+        if ($rows.Count -ne 1) { $bindingMismatches.Add("$name count=$($rows.Count), expected exactly one") ; continue }
+        $actualType = [string](Get-ApiValue $rows[0] 'type')
+        $actualText = Get-ApiValue $rows[0] 'text'
+        if ($actualType -cne 'plain_text') { $bindingMismatches.Add("$name type='$actualType', expected 'plain_text'") }
+        elseif ([string]$actualText -cne [string]$expectedText[$name]) { $bindingMismatches.Add("$name value='$actualText', expected='$($expectedText[$name])'") }
+    }
+    $originRows = @($bindings | Where-Object { (Get-ApiValue $_ 'name') -ceq 'ALLOWED_ORIGIN' })
+    if ($originRows.Count -ne 1) { $bindingMismatches.Add("ALLOWED_ORIGIN count=$($originRows.Count), expected exactly one") }
+    else {
+        $originType = [string](Get-ApiValue $originRows[0] 'type')
+        $originValue = [string](Get-ApiValue $originRows[0] 'text')
+        $isBootstrapOrigin = $originValue -ceq $BootstrapOrigin
+        $isExactChannelOrigin = $originValue -cmatch '^https://sipapua-qr-stg-boby--hotfix012-notifications-rc01(?:-[a-z0-9-]+)?\.web\.app$'
+        if ($originType -cne 'plain_text') { $bindingMismatches.Add("ALLOWED_ORIGIN type='$originType', expected 'plain_text'") }
+        elseif (-not ($isBootstrapOrigin -or $isExactChannelOrigin)) { $bindingMismatches.Add("ALLOWED_ORIGIN value='$originValue', expected bootstrap '$BootstrapOrigin' or an exact hotfix012-notifications-rc01 preview host") }
+    }
+    if ($bindingMismatches.Count -gt 0) { throw ('Existing Worker binding mismatch: ' + ($bindingMismatches -join '; ') + '. Worker was not modified.') }
     $federated = @($bindings | Where-Object { (Get-ApiValue $_ 'name') -ceq 'GOOGLE_FCM' })
     if ($federated.Count -gt 0 -and ($federated.Count -ne 1 -or (Get-ApiValue $federated[0] 'type') -cne 'federated_credential' -or (Get-ApiValue $federated[0] 'provider') -cne 'gcp' -or (Get-ApiValue $federated[0] 'workload_identity_provider') -cne "projects/$ProjectNumber/locations/global/workloadIdentityPools/$PoolId/providers/$ProviderId")) {
         throw 'Existing Worker has a mismatched FCM federation binding; refusing to overwrite it.'
     }
     $secrets = @($bindings | Where-Object { (Get-ApiValue $_ 'name') -ceq 'DEVICE_TOKEN_ENCRYPTION_KEY' })
     if ($secrets.Count -gt 0 -and ($secrets.Count -ne 1 -or (Get-ApiValue $secrets[0] 'type') -cne 'secret_text')) { throw 'Existing Worker token encryption binding has an unexpected type; refusing to replace it.' }
-    return [pscustomobject]@{ Id = $workerId; VersionId = $versionId; Origin = [string](Get-ApiValue $origin[0] 'text'); HasWif = ($federated.Count -eq 1); HasEncryptionKey = ($secrets.Count -eq 1) }
+    return [pscustomobject]@{ Id = $workerId; VersionId = $versionId; Origin = [string](Get-ApiValue $originRows[0] 'text'); HasWif = ($federated.Count -eq 1); HasEncryptionKey = ($secrets.Count -eq 1) }
 }
 
 function Get-CloudflareSubscriptionInventory([hashtable]$Headers, [string]$ApiBase) {
@@ -511,7 +563,7 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     $bootstrap | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $bootstrapPath -Encoding utf8
     $workerCheckpoint = $null
     if ($workerExists) {
-        $workerCheckpoint = Get-WorkerCheckpoint $d1InventoryPath $databaseId $apiBase $headers
+        $workerCheckpoint = Get-WorkerCheckpoint $d1InventoryPath $databaseId $apiBase $headers $bootstrap.vars.ALLOWED_ORIGIN
         $bootstrap.vars.ALLOWED_ORIGIN = $workerCheckpoint.Origin
         Write-Host "Worker recovery | reused exact Worker $($workerCheckpoint.Id) | active version $($workerCheckpoint.VersionId) | matching D1 and staging project/origin bindings"
     } else {
