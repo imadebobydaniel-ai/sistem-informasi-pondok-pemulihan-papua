@@ -1,3 +1,5 @@
+param([switch]$ResumeAfterSecret)
+
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -611,6 +613,9 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     $d1Rows = @(Get-D1Inventory $d1InventoryPath)
     $existingD1 = Find-TargetD1 $d1Rows
     if ($workerExists -and $null -eq $existingD1) { throw 'Existing staging Worker has no matching named D1 in the remote inventory; refusing to create a replacement database.' }
+    if ($ResumeAfterSecret -and (-not $workerExists -or $null -eq $existingD1)) {
+        throw 'HOLD: Existing staging checkpoint missing'
+    }
 
     # Verify the WIF pool, provider and role do not already contain a different trust/grant.
     $poolRows = @(Get-WifPoolList)
@@ -676,6 +681,9 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     $workerCheckpoint = $null
     if ($workerExists) {
         $workerCheckpoint = Get-WorkerCheckpoint $d1InventoryPath $databaseId $apiBase $headers $bootstrap.vars.ALLOWED_ORIGIN
+        if ($ResumeAfterSecret -and -not $workerCheckpoint.HasEncryptionKey) {
+            throw 'HOLD: Existing encryption binding missing'
+        }
         $bootstrap.vars.ALLOWED_ORIGIN = $workerCheckpoint.Origin
         Write-Host "Worker recovery | reused exact Worker $($workerCheckpoint.Id) | active version $($workerCheckpoint.VersionId) | matching D1 and staging project/origin bindings"
     } else {
@@ -769,7 +777,11 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     Write-Host 'PASS: Exact staging Worker FCM IAM grant verified'
 
     # Initialize the new D1 database remotely (not Wrangler's local SQLite database).
+    if ($ResumeAfterSecret) {
+        Write-Host 'SKIP: D1 initialization already completed'
+    } else {
     Invoke-OwnerCli $Wrangler @('d1','execute',$DatabaseName,'--remote','--file',(Join-Path $Candidate 'workers\sipapua-push-sender\schema.sql'),'--config',$bootstrapPath) 'Remote staging D1 schema initialization' | Out-Null
+    }
 
     $final = Get-Content -LiteralPath (Join-Path $Candidate 'workers\sipapua-push-sender\wrangler.staging.example.jsonc') -Raw | ConvertFrom-Json
     $final.account_id = $CfAccountId
@@ -789,13 +801,31 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     $secretText = Invoke-OwnerCli $Wrangler @('secret','list','--name',$WorkerName,'--format','json','--config',$bootstrapPath) 'Existing staging Worker secret inventory'
     $secretRows = @(Convert-OwnerJson $secretText 'Existing staging Worker secret inventory')
     $hasEncryptionKey = @($secretRows | Where-Object { (Get-ApiValue $_ 'name') -ceq 'DEVICE_TOKEN_ENCRYPTION_KEY' }).Count -eq 1
+    if ($ResumeAfterSecret -and -not $hasEncryptionKey) {
+        throw 'HOLD: Secret checkpoint missing; rotation prohibited'
+    }
+    if ($hasEncryptionKey) {
+        Write-Host 'REUSED: Existing DEVICE_TOKEN_ENCRYPTION_KEY'
+    }
     try {
       if (-not $hasEncryptionKey) {
         $key | & $Wrangler secret put DEVICE_TOKEN_ENCRYPTION_KEY --config $finalPath 2>$null
         if ($LASTEXITCODE -ne 0) { throw 'Staging device token encryption secret upload failed.' }
       }
     } finally { $key = $null; Remove-Variable key -ErrorAction SilentlyContinue }
-    Invoke-OwnerCli $Wrangler @('deploy','--config',$finalPath) 'Trusted staging push Worker deployment' | Out-Null
+    Write-Host 'START: Trusted staging push Worker deployment'
+    $previousPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & $Wrangler deploy --config $finalPath
+        $deployExit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousPreference
+    }
+    if ($deployExit -ne 0) {
+        throw 'HOLD: Worker deployment failed'
+    }
+    Write-Host 'PASS: Worker deployment completed'
 
     # Build an isolated Hosting package from the accepted R1 public baseline and only the HOTFIX-012 overlay.
     New-Item -ItemType Directory -Path $TempRelease | Out-Null
@@ -868,7 +898,19 @@ self.SIPAPUA_PUSH_VAPID_KEY = '$vapidKey';
     $previewUrl = Publish-Preview $firebaseConfigPath
     $final.vars.ALLOWED_ORIGIN = $previewUrl
     $final | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $finalPath -Encoding utf8
-    Invoke-OwnerCli $Wrangler @('deploy','--config',$finalPath) 'Exact-origin staging Worker redeployment' | Out-Null
+    Write-Host 'START: Exact-origin staging Worker redeployment'
+    $previousPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        & $Wrangler deploy --config $finalPath
+        $deployExit = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousPreference
+    }
+    if ($deployExit -ne 0) {
+        throw 'HOLD: Worker deployment failed'
+    }
+    Write-Host 'PASS: Worker deployment completed'
     $confirmedUrl = Publish-Preview $firebaseConfigPath
     if ($confirmedUrl -cne $previewUrl) { throw 'Firebase preview origin changed during final publication; sender origin policy needs Owner review.' }
 
