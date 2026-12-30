@@ -357,19 +357,51 @@ function Get-CloudflareSubscriptionInventory([hashtable]$Headers, [string]$ApiBa
     return $allRows.ToArray()
 }
 
+
+function Convert-GcloudNamedInventory([string]$Text, [string]$Label) {
+    $trimmed = $Text.Trim()
+
+    if ($trimmed -match '^\[\s*\]$') {
+        return
+    }
+
+    if (-not $trimmed.StartsWith('[') -or
+        -not $trimmed.EndsWith(']')) {
+        throw "$Label returned an unexpected inventory format."
+    }
+
+    $parsed = Convert-OwnerJson $trimmed $Label
+
+    if ($null -eq $parsed) {
+        throw "$Label returned invalid non-empty inventory metadata."
+    }
+
+    foreach ($item in $parsed) {
+        foreach ($row in @($item)) {
+            if ($null -eq $row -or
+                -not (Test-ApiProperty $row 'name') -or
+                -not (Get-ApiValue $row 'name')) {
+                throw "$Label contained a resource without a valid name."
+            }
+
+            $row
+        }
+    }
+}
+
 function Get-WifPoolList {
     $text = Invoke-OwnerCli $Gcloud @('iam','workload-identity-pools','list',"--project=$Project",'--location=global','--format=json','--verbosity=error') 'Google WIF pool inventory'
-    return Convert-OwnerJson $text 'Google WIF pool inventory'
+    Convert-GcloudNamedInventory $text 'Google WIF pool inventory'
 }
 
 function Get-WifProviderList {
     $text = Invoke-OwnerCli $Gcloud @('iam','workload-identity-pools','providers','list',"--workload-identity-pool=$PoolId","--project=$Project",'--location=global','--format=json','--verbosity=error') 'Google WIF provider inventory'
-    return Convert-OwnerJson $text 'Google WIF provider inventory'
+    Convert-GcloudNamedInventory $text 'Google WIF provider inventory'
 }
 
 function Get-ProjectRoleList {
     $text = Invoke-OwnerCli $Gcloud @('iam','roles','list',"--project=$Project",'--format=json','--verbosity=error') 'Google project role inventory'
-    return Convert-OwnerJson $text 'Google project role inventory'
+    Convert-GcloudNamedInventory $text 'Google project role inventory'
 }
 
 function Get-ProjectPolicy {
