@@ -161,9 +161,63 @@ function Get-WorkerCheckpoint([string]$ConfigPath, [string]$DatabaseId, [string]
     if (-not (Test-ApiProperty $versionApiResponse 'success') -or (Get-ApiValue $versionApiResponse 'success') -ne $true) { throw 'Cloudflare Worker Version API did not confirm a successful version read.' }
     $apiVersion = Get-ApiValue $versionApiResponse 'result'
     if ([string](Get-ApiValue $apiVersion 'id') -cne $versionId) { throw 'Cloudflare Worker Version API returned a version ID different from the active deployment version.' }
-    $apiResources = Get-ApiValue $apiVersion 'resources'
-    $apiBindings = @(Get-ApiValue $apiResources 'bindings')
-    if (-not $apiBindings.Count) { throw 'Cloudflare Worker Version API omitted bindings; refusing to infer checkpoint compatibility.' }
+    # Normalize Cloudflare Worker Version API binding formats.
+    $apiBindings = @(
+        (Get-ApiValue $apiVersion 'bindings') |
+        Where-Object { $null -ne $_ }
+    )
+
+    if ($apiBindings.Count -eq 0) {
+        $apiEnv = Get-ApiValue $apiVersion 'env'
+
+        if ($null -ne $apiEnv) {
+            $apiBindings = @(
+                foreach ($entry in $apiEnv.PSObject.Properties) {
+                    if ($null -eq $entry.Value) {
+                        throw 'Invalid Worker API environment binding.'
+                    }
+
+                    $binding = [ordered]@{
+                        name = $entry.Name
+                    }
+
+                    foreach ($property in $entry.Value.PSObject.Properties) {
+                        if ($property.Name -eq 'name') {
+                            if ([string]$property.Value -cne $entry.Name) {
+                                throw 'Worker API environment binding name mismatch.'
+                            }
+                        } else {
+                            $binding[$property.Name] = $property.Value
+                        }
+                    }
+
+                    [pscustomobject]$binding
+                }
+            )
+        }
+    }
+
+    if ($apiBindings.Count -eq 0) {
+        $apiResources = Get-ApiValue $apiVersion 'resources'
+
+        $apiBindings = @(
+            (Get-ApiValue $apiResources 'bindings') |
+            Where-Object { $null -ne $_ }
+        )
+    }
+
+    if ($apiBindings.Count -eq 0) {
+        throw 'Cloudflare Worker Version API omitted bindings; refusing to infer checkpoint compatibility.'
+    }
+
+    foreach ($apiBinding in $apiBindings) {
+        if (-not (Get-ApiValue $apiBinding 'name') -or
+            -not (Get-ApiValue $apiBinding 'type')) {
+            throw 'Cloudflare Worker API returned an invalid binding.'
+        }
+    }
+
+    Write-Host "PASS: Worker API normalized $($apiBindings.Count) bindings"
     $apiBindingMismatches = [Collections.Generic.List[string]]::new()
     $bindingNames = @(@($bindings | ForEach-Object { [string](Get-ApiValue $_ 'name') }) + @($apiBindings | ForEach-Object { [string](Get-ApiValue $_ 'name') }) | Sort-Object -Unique)
     foreach ($bindingName in $bindingNames) {
