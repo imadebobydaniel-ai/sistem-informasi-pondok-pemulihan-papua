@@ -942,7 +942,10 @@ service cloud.firestore {
       let readMarkers = ownEmail != '' ? [request.auth.uid, ownEmail] : [request.auth.uid];
       return changesOwnAnnouncementList('readBy', readMarkers, false)
         || (ownEmail != '' && changesOwnAnnouncementList('sudahDibaca', [ownEmail], false))
-        || changesOwnAnnouncementList('deletedBy', [request.auth.uid], true);
+        || (!resource.data.get('purgedBy', []).hasAny([request.auth.uid])
+          && changesOwnAnnouncementList('deletedBy', [request.auth.uid], true))
+        || (resource.data.get('deletedBy', []).hasAny([request.auth.uid])
+          && changesOwnAnnouncementList('purgedBy', [request.auth.uid], false));
     }
 
     match /pengumuman_komsel/{document} {
@@ -950,13 +953,20 @@ service cloud.firestore {
       allow create: if isAdminWriter()
         && request.resource.data.get('readBy', []) == []
         && request.resource.data.get('sudahDibaca', []) == []
-        && request.resource.data.get('deletedBy', []) == [];
+        && request.resource.data.get('deletedBy', []) == []
+        && request.resource.data.get('purgedBy', []) == []
+        && request.resource.data.get('portalArchived', false) == false;
       allow update: if (isAdminWriter()
           && request.resource.data.get('readBy', []) == resource.data.get('readBy', [])
           && request.resource.data.get('sudahDibaca', []) == resource.data.get('sudahDibaca', [])
-          && request.resource.data.get('deletedBy', []) == resource.data.get('deletedBy', []))
+          && request.resource.data.get('deletedBy', []) == resource.data.get('deletedBy', [])
+          && request.resource.data.get('purgedBy', []) == resource.data.get('purgedBy', [])
+          && (request.resource.data.get('portalArchived', false) == resource.data.get('portalArchived', false)
+            || (resource.data.get('portalArchived', false) == false
+              && request.resource.data.get('portalArchived', false) == true
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['portalArchived']))))
         || (canReadBroadcastInbox() && changesOwnAnnouncementMarker());
-      allow delete: if isAdminWriter();
+      allow delete: if false;
     }
 
     function reportTwoDigits(n) { return n < 10 ? '0' + string(n) : string(n); }

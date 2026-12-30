@@ -1397,6 +1397,18 @@ button.topbar-button { padding: 0; cursor: pointer; }
                     Pulihkan
                 </button>
 
+                <button
+                    type="button"
+                    id="btnPurgeSelected"
+                    class="sipapua-inbox-action delete"
+                    onclick="hapusPermanenPesanTerpilih()"
+                    style="display:none"
+                    disabled
+                >
+                    <i class="fas fa-trash-alt"></i>
+                    Hapus Permanen
+                </button>
+
             </div>
         </div>
 
@@ -2315,6 +2327,7 @@ button.topbar-button { padding: 0; cursor: pointer; }
                             : [];
 
                     if (
+                        (Array.isArray(data.purgedBy) && data.purgedBy.includes(currentUser.uid)) ||
                         deletedBy.includes(
                             currentUser.uid
                         )
@@ -2661,6 +2674,8 @@ button.topbar-button { padding: 0; cursor: pointer; }
                 "btnRestoreSelected"
             );
 
+        const purgeButton = document.getElementById("btnPurgeSelected");
+
         const master =
             document.getElementById(
                 "inboxSelectAll"
@@ -2675,6 +2690,11 @@ button.topbar-button { padding: 0; cursor: pointer; }
             deleteButton.disabled =
                 inboxFolder === "inbox" &&
                 count === 0;
+        }
+
+        if (purgeButton) {
+            purgeButton.style.display = inboxFolder === "deleted" ? "inline-flex" : "none";
+            purgeButton.disabled = inboxFolder !== "deleted" || count === 0;
         }
 
         if (restoreButton) {
@@ -2817,6 +2837,10 @@ button.topbar-button { padding: 0; cursor: pointer; }
                             )
                                 ? data.deletedBy
                                 : [];
+
+                        if (viewerUid && Array.isArray(data.purgedBy) && data.purgedBy.includes(viewerUid)) {
+                            return;
+                        }
 
                         const isDeleted =
                             viewerUid &&
@@ -3276,6 +3300,53 @@ button.topbar-button { padding: 0; cursor: pointer; }
                     "#003366",
                 heightAuto:
                     false
+            });
+        }
+    }
+
+    async function hapusPermanenPesanTerpilih() {
+        const authUser = firebase.auth().currentUser;
+        const selected = Array.from(inboxSelectedIds);
+        if (!authUser || inboxFolder !== "deleted" || !selected.length) return;
+
+        if (selected.length > 400) {
+            await Swal.fire({
+                title: "Pilih maksimal 400 pesan",
+                text: "Hapus dalam beberapa kelompok agar setiap penghapusan tetap utuh.",
+                icon: "info", heightAuto: false
+            });
+            return;
+        }
+
+        const result = await Swal.fire({
+            title: "Hapus Permanen?",
+            text: `${selected.length} pesan tidak dapat dipulihkan pada akun Anda. Inbox jemaat lain tidak berubah.`,
+            icon: "warning",
+            showCancelButton: true,
+            confirmButtonColor: "#dc3545",
+            cancelButtonColor: "#64748b",
+            confirmButtonText: "Ya, Hapus Permanen",
+            cancelButtonText: "Batal",
+            heightAuto: false
+        });
+        if (!result.isConfirmed || inboxFolder !== "deleted" ||
+            firebase.auth().currentUser?.uid !== authUser.uid) return;
+
+        try {
+            const batch = db.batch();
+            for (const id of selected) {
+                batch.update(db.collection("pengumuman_komsel").doc(id), {
+                    purgedBy: firebase.firestore.FieldValue.arrayUnion(authUser.uid)
+                });
+            }
+            await batch.commit();
+            inboxSelectedIds.clear();
+            updateInboxToolbar();
+        } catch (error) {
+            console.error("Gagal menghapus permanen pesan:", error);
+            await Swal.fire({
+                title: "Gagal", text: "Pesan tidak dapat dihapus permanen.",
+                icon: "error", heightAuto: false
             });
         }
     }

@@ -981,13 +981,14 @@
                 snapshot => {
 
                     list.innerHTML = "";
+                    const visibleDocs = snapshot.docs.filter(doc => doc.data().portalArchived !== true);
 
                     if (countLabel) {
                         countLabel.innerText =
-                            `${snapshot.size} pesan`;
+                            `${visibleDocs.length} pesan`;
                     }
 
-                    if (snapshot.empty) {
+                    if (!visibleDocs.length) {
                         list.innerHTML = `
                             <div
                                 style="
@@ -1014,7 +1015,7 @@
                         return;
                     }
 
-                    snapshot.forEach(doc => {
+                    visibleDocs.forEach(doc => {
 
                         const data =
                             doc.data();
@@ -1242,7 +1243,7 @@
             await uiConfirm({
                 title: "Hapus Broadcast?",
                 text:
-                    "Pesan akan dihapus dari riwayat Portal Media dan tidak dapat dipulihkan.",
+                    "Pesan hanya dihapus dari riwayat Portal Media. Pesan di Inbox dan Deleted jemaat tetap tersimpan.",
                 icon: "warning",
                 showCancelButton: true,
                 confirmButtonColor: "#dc3545",
@@ -1262,7 +1263,7 @@
                     "pengumuman_komsel"
                 )
                 .doc(docId)
-                .delete();
+                .update({ portalArchived: true });
 
         } catch (error) {
             console.error(
@@ -1301,7 +1302,7 @@
                 title:
                     `Hapus ${selected.length} broadcast?`,
                 text:
-                    "Pesan terpilih akan dihapus dari Portal Media.",
+                    "Pesan terpilih hanya dihapus dari riwayat Portal Media; pesan jemaat tetap tersimpan.",
                 icon: "warning",
                 showCancelButton: true,
                 confirmButtonColor: "#dc3545",
@@ -1320,12 +1321,13 @@
                 db.batch();
 
             selected.forEach(id => {
-                batch.delete(
+                batch.update(
                     db
                         .collection(
                             "pengumuman_komsel"
                         )
-                        .doc(id)
+                        .doc(id),
+                    { portalArchived: true }
                 );
             });
 
