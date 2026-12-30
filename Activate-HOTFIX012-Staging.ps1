@@ -964,6 +964,9 @@ self.SIPAPUA_PUSH_VAPID_KEY = '$vapidKey';
         if ($sources -cnotcontains $WorkerUrl) {
             $sources += $WorkerUrl
         }
+        if ($sources -cnotcontains 'https://fcmregistrations.googleapis.com') {
+            $sources += 'https://fcmregistrations.googleapis.com'
+        }
         $directives[$i] = (@('connect-src') + $sources) -join ' '
     } else {
         $defaults = @($directives |
@@ -980,6 +983,9 @@ self.SIPAPUA_PUSH_VAPID_KEY = '$vapidKey';
 
             if ($sources -cnotcontains $WorkerUrl) {
                 $sources += $WorkerUrl
+            }
+            if ($sources -cnotcontains 'https://fcmregistrations.googleapis.com') {
+                $sources += 'https://fcmregistrations.googleapis.com'
             }
             $directives += ((@('connect-src') + $sources) -join ' ')
         }
