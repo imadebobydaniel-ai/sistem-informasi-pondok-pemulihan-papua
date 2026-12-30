@@ -1729,7 +1729,11 @@ button.topbar-button { padding: 0; cursor: pointer; }
         loadMemberHeader(user);
         if (!user) {
             const pushButton = document.getElementById("btnEnablePushNotifications");
-            if (pushButton) pushButton.innerHTML = '<i class="fas fa-bell"></i> Aktifkan Notifikasi';
+            if (pushButton) {
+                pushButton.disabled = false;
+                delete pushButton.dataset.registrationPending;
+                pushButton.innerHTML = '<i class="fas fa-bell"></i> Aktifkan Notifikasi';
+            }
             if (inboxPushUnsubscribe) {
                 inboxPushUnsubscribe();
                 inboxPushUnsubscribe = null;
@@ -1749,8 +1753,21 @@ button.topbar-button { padding: 0; cursor: pointer; }
 
         const pushButton = document.getElementById("btnEnablePushNotifications");
         if (pushButton && window.SIPAPUA_PUSH?.enabled(user)) {
-            pushButton.innerHTML = '<i class="fas fa-bell"></i> Notifikasi Aktif';
-            pushButton.title = "Notifikasi Inbox aktif untuk perangkat ini";
+            pushButton.disabled = true;
+            pushButton.innerHTML = '<i class="fas fa-bell"></i> Memeriksa Notifikasi';
+            window.SIPAPUA_PUSH.resume(firebase, user).then(result => {
+                if (auth.currentUser !== user || !result?.enabled) return;
+                pushButton.innerHTML = '<i class="fas fa-bell"></i> Notifikasi Aktif';
+                pushButton.title = "Notifikasi Inbox aktif dan dikonfirmasi server";
+            }).catch(error => {
+                if (auth.currentUser !== user) return;
+                pushButton.innerHTML = '<i class="fas fa-bell"></i> Periksa Notifikasi';
+                pushButton.title = error.message;
+                // Preserve opt-in for logout/revoke; click retries registration, not revocation.
+                pushButton.dataset.registrationPending = '1';
+            }).finally(() => {
+                if (auth.currentUser === user) pushButton.disabled = false;
+            });
         }
 
         if (!inboxPushUnsubscribe && window.SIPAPUA_PUSH?.supported()) {
@@ -2454,12 +2471,13 @@ button.topbar-button { padding: 0; cursor: pointer; }
         if (!window.SIPAPUA_PUSH || !user) return;
         button.disabled = true;
         try {
-            if (window.SIPAPUA_PUSH.enabled(user)) {
+            if (window.SIPAPUA_PUSH.enabled(user) && button.dataset.registrationPending !== '1') {
                 await window.SIPAPUA_PUSH.revoke(firebase, user);
                 button.innerHTML = '<i class="fas fa-bell"></i> Aktifkan Notifikasi';
                 button.title = "Aktifkan notifikasi Inbox pada perangkat ini";
             } else {
                 await window.SIPAPUA_PUSH.enable(firebase, user);
+                delete button.dataset.registrationPending;
                 button.innerHTML = '<i class="fas fa-bell"></i> Notifikasi Aktif';
                 button.title = "Notifikasi Inbox aktif untuk perangkat ini";
             }

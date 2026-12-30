@@ -37,30 +37,58 @@
         const { endpoint } = config();
         if (!/^https:\/\//i.test(endpoint)) throw new Error('Layanan push belum dikonfigurasi.');
         if (!user || user.isAnonymous) throw new Error('Login anggota diperlukan.');
-        const [idToken, checkToken] = await Promise.all([user.getIdToken(), appCheckToken()]);
-        const response = await root.fetch(endpoint + path, {
+        const [idToken, checkToken] = await Promise.all([
+            stage('AUTH', () => user.getIdToken()),
+            stage('APP-CHECK', appCheckToken)
+        ]);
+        const response = await stage('WORKER-NETWORK', () => root.fetch(endpoint + path, {
             method: 'POST', cache: 'no-store', credentials: 'omit', redirect: 'error',
             headers: { ...jsonHeaders, Authorization: `Bearer ${idToken}`, 'X-Firebase-AppCheck': checkToken },
             body: JSON.stringify(payload)
-        });
-        if (!response.ok) throw new Error('Permintaan notifikasi tidak berhasil.');
-        return response.json();
+        }));
+        if (!response.ok) throw new Error(`WORKER-HTTP-${response.status}: Permintaan notifikasi ditolak.`);
+        return stage('WORKER-RESPONSE', () => response.json());
+    }
+
+    async function stage(name, operation) {
+        try { return await operation(); }
+        catch (error) {
+            const code = typeof error?.code === 'string' && /^[a-z0-9-]+\/[a-z0-9-]+$/i.test(error.code)
+                ? ` (${error.code})` : '';
+            throw new Error(`${name}${code}: Notifikasi belum dapat dikonfirmasi.`);
+        }
+    }
+
+    async function registerDevice(user, prompt) {
+        if (!user || user.isAnonymous) throw new Error('Login anggota diperlukan.');
+        const { vapidKey } = config();
+        if (!supported()) throw new Error('BROWSER-UNSUPPORTED: Notifikasi web tidak didukung.');
+        const permission = prompt
+            ? await stage('PERMISSION', () => root.Notification.requestPermission())
+            : root.Notification.permission;
+        if (permission !== 'granted') throw new Error('PERMISSION: Izin notifikasi belum diberikan.');
+        const registration = await stage('SERVICE-WORKER', () => root.navigator.serviceWorker.register('/firebase-messaging-sw.js', { scope: '/' }));
+        const messaging = await stage('FCM-SUPPORT', getMessaging);
+        const options = { serviceWorkerRegistration: registration };
+        if (vapidKey) options.vapidKey = vapidKey;
+        const token = await stage('FCM-TOKEN', () => messaging.getToken(options));
+        if (typeof token !== 'string' || !token) throw new Error('FCM-TOKEN: Token perangkat tidak tersedia.');
+        if (root.firebase.auth().currentUser?.uid !== user.uid) throw new Error('AUTH: Sesi berubah.');
+        const result = await request('/v1/devices/register', { token, deviceId: deviceId(user.uid), platform: 'web' }, user);
+        if (result?.registered !== true) throw new Error('WORKER-ACK: Registrasi server belum dikonfirmasi.');
+        if (root.firebase.auth().currentUser?.uid !== user.uid) throw new Error('AUTH: Sesi berubah.');
+        root.localStorage.setItem(`sipapua.push.enabled.${user.uid}`, '1');
+        return { enabled: true };
     }
 
     async function enable(firebase, user) {
-        if (!user || user.isAnonymous) throw new Error('Login anggota diperlukan.');
-        const { vapidKey } = config();
-        const permission = await root.Notification.requestPermission();
-        if (permission !== 'granted') throw new Error('Izin notifikasi belum diberikan.');
-        const registration = await root.navigator.serviceWorker.register('/firebase-messaging-sw.js', { scope: '/' });
-        const messaging = await getMessaging();
-        const options = { serviceWorkerRegistration: registration };
-        if (vapidKey) options.vapidKey = vapidKey;
-        const token = await messaging.getToken(options);
-        if (typeof token !== 'string' || !token) throw new Error('Token perangkat tidak tersedia.');
-        await request('/v1/devices/register', { token, deviceId: deviceId(user.uid), platform: 'web' }, user);
-        root.localStorage.setItem(`sipapua.push.enabled.${user.uid}`, '1');
-        return { enabled: true };
+        return registerDevice(user, true);
+    }
+
+    async function resume(firebase, user) {
+        if (!enabled(user)) return { enabled: false };
+        // Reconcile a previously opted-in device; never ask for permission on page load.
+        return registerDevice(user, false);
     }
 
     async function revoke(firebase, user) {
@@ -105,6 +133,6 @@
         });
     }
 
-    root.SIPAPUA_PUSH = Object.freeze({ supported, enable, revoke, enabled, dispatch, listen });
+    root.SIPAPUA_PUSH = Object.freeze({ supported, enable, resume, revoke, enabled, dispatch, listen });
     if (typeof module === 'object' && module.exports) module.exports = root.SIPAPUA_PUSH;
 })(typeof window === 'object' ? window : globalThis);
