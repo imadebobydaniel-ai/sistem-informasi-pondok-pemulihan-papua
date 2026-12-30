@@ -713,8 +713,33 @@ $siteIds = @($h12SiteRows | ForEach-Object {
         if ($members | Where-Object { $_ -cne $principal }) { throw 'The FCM custom role is already bound to another principal; no IAM binding was changed.' }
     }
     if ($roleBindings.Count -eq 0) {
-        Invoke-OwnerCli $Gcloud @('projects','add-iam-policy-binding',$Project,"--member=$principal","--role=$RoleResource",'--quiet','--verbosity=error') 'Exact staging Worker FCM IAM grant' | Out-Null
+        Invoke-OwnerCli $Gcloud @('projects','add-iam-policy-binding',$Project,"--member=$principal","--role=$RoleResource",'--condition=None','--quiet','--verbosity=error') 'Exact staging Worker FCM IAM grant' | Out-Null
     }
+
+
+    $verifiedPolicy = Get-ProjectPolicy
+
+    $verifiedBindings = @(
+        $verifiedPolicy.bindings |
+        Where-Object {
+            (Get-ApiValue $_ 'role') -ceq $RoleResource
+        }
+    )
+
+    if ($verifiedBindings.Count -ne 1) {
+        throw 'FCM IAM verification failed: unexpected binding count.'
+    }
+
+    $verifiedBinding = $verifiedBindings[0]
+    $verifiedMembers = @(Get-ApiValue $verifiedBinding 'members')
+
+    if ($verifiedMembers.Count -ne 1 -or
+        $verifiedMembers[0] -cne $principal -or
+        $null -ne (Get-ApiValue $verifiedBinding 'condition')) {
+        throw 'FCM IAM verification failed: unexpected member or condition.'
+    }
+
+    Write-Host 'PASS: Exact staging Worker FCM IAM grant verified'
 
     # Initialize the new D1 database remotely (not Wrangler's local SQLite database).
     Invoke-OwnerCli $Wrangler @('d1','execute',$DatabaseName,'--remote','--file',(Join-Path $Candidate 'workers\sipapua-push-sender\schema.sql'),'--config',$bootstrapPath) 'Remote staging D1 schema initialization' | Out-Null
