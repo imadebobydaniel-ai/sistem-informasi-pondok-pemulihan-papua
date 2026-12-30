@@ -399,6 +399,32 @@ function Get-WifProviderList {
     Convert-GcloudNamedInventory $text 'Google WIF provider inventory'
 }
 
+
+function Assert-ExactFcmRole {
+    $roleDetailText = Invoke-OwnerCli $Gcloud @(
+        'iam','roles','describe',$RoleId,
+        "--project=$Project",
+        '--format=json',
+        '--verbosity=error'
+    ) 'Exact staging FCM role detail read'
+
+    $roleDetail = Convert-OwnerJson $roleDetailText 'Exact staging FCM role detail read'
+
+    $permissions = @(
+        (Get-ApiValue $roleDetail 'includedPermissions') |
+        Where-Object { $null -ne $_ }
+    )
+
+    if ((Get-ApiValue $roleDetail 'name') -cne $RoleResource -or
+        (Get-ApiValue $roleDetail 'deleted') -eq $true -or
+        $permissions.Count -ne 1 -or
+        $permissions[0] -cne 'cloudmessaging.messages.create') {
+        throw 'FCM role verification failed; refusing to grant broader permissions.'
+    }
+
+    Write-Host 'PASS: Exact FCM custom role permission verified'
+}
+
 function Get-ProjectRoleList {
     $text = Invoke-OwnerCli $Gcloud @('iam','roles','list',"--project=$Project",'--format=json','--verbosity=error') 'Google project role inventory'
     Convert-GcloudNamedInventory $text 'Google project role inventory'
@@ -600,8 +626,8 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     $roleFullName = "projects/$Project/roles/$RoleId"
     $roleRows = @($roles | Where-Object { $_.name -ceq $roleFullName })
     if ($roleRows.Count -gt 1) { throw 'Duplicate custom IAM role metadata was returned.' }
-    if ($roleRows.Count -eq 1 -and (@($roleRows[0].includedPermissions).Count -ne 1 -or $roleRows[0].includedPermissions[0] -cne 'cloudmessaging.messages.create')) {
-        throw 'The custom IAM role exists with permissions broader than the approved FCM send permission; it will not be modified.'
+    if ($roleRows.Count -eq 1) {
+        Assert-ExactFcmRole
     }
     $preflightPolicy = Get-ProjectPolicy
     $preflightRoleBindings = @($preflightPolicy.bindings | Where-Object { $_.role -ceq $RoleResource })
@@ -706,6 +732,7 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     if ($roleRows.Count -eq 0) {
         Invoke-OwnerCli $Gcloud @('iam','roles','create',$RoleId,"--project=$Project",'--title=SIPAPUA-HOTFIX-012-FCM-sender','--description=Send FCM messages only','--permissions=cloudmessaging.messages.create','--stage=GA','--quiet','--verbosity=error') 'Narrow FCM custom role creation' | Out-Null
     }
+    Assert-ExactFcmRole
     $policy = Get-ProjectPolicy
     $roleBindings = @($policy.bindings | Where-Object { $_.role -ceq $RoleResource })
     foreach ($binding in $roleBindings) {
