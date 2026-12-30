@@ -833,7 +833,7 @@ $siteIds = @($h12SiteRows | ForEach-Object {
     $publicRoot = Join-Path $TempRelease 'public'
     Copy-Item -LiteralPath (Join-Path $R1Release 'public') -Destination $publicRoot -Recurse -Force
     Copy-Item -LiteralPath (Join-Path $R1Release 'firebase.json') -Destination (Join-Path $TempRelease 'firebase.json') -Force
-    $overlay = @('menu.html','portal-media.html','sipapua-app-check.js','firebase-messaging-sw.js','notification/push-client.js')
+    $overlay = @('index.html','menu.html','portal-media.html','sipapua-app-check.js','firebase-messaging-sw.js','notification/push-client.js')
     foreach ($relative in $overlay) {
         $source = Join-Path $Candidate $relative
         if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing HOTFIX-012 approved overlay: $relative" }
@@ -861,6 +861,81 @@ self.SIPAPUA_PUSH_VAPID_KEY = '$vapidKey';
 "@
     [IO.File]::WriteAllText((Join-Path $publicRoot 'sipapua-fcm-public-config.js'),$publicFirebaseConfig,[Text.UTF8Encoding]::new($false))
 
+    # Staging-only member entry correction.
+    $requiredMemberScripts = @(
+        'sipapua-spark-member.js',
+        'sipapua-member-session.js',
+        'sipapua-login.js',
+        'sipapua-settings.js',
+        'sipapua-maintenance.js',
+        'sipapua-member-card.js',
+        'menu-ui.js'
+    )
+
+    foreach ($relative in $requiredMemberScripts) {
+        $destination = Join-Path $publicRoot $relative
+
+        if (-not (Test-Path -LiteralPath $destination -PathType Leaf)) {
+            $source = Join-Path $Candidate $relative
+            if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+                throw "Missing staging member dependency: $relative"
+            }
+            Copy-Item -LiteralPath $source -Destination $destination
+        }
+    }
+
+    foreach ($asset in @('logo_pondok.png','asisten_virtual.png')) {
+        $source = Join-Path $Candidate $asset
+        $destination = Join-Path $publicRoot $asset
+
+        if ((Test-Path -LiteralPath $source -PathType Leaf) -and
+            -not (Test-Path -LiteralPath $destination)) {
+            Copy-Item -LiteralPath $source -Destination $destination
+        }
+    }
+
+    $firebasePattern = [regex]::new(
+        '(?s)const firebaseConfig\s*=\s*(?:window\.SIPAPUA_FIREBASE_CONFIG\s*\|\|\s*)?\{[^}]*\};'
+    )
+
+    foreach ($page in @('index.html','menu.html','portal-media.html')) {
+        $pagePath = Join-Path $publicRoot $page
+        $html = [IO.File]::ReadAllText($pagePath)
+
+        if ($firebasePattern.Matches($html).Count -ne 1) {
+            throw "Unexpected Firebase config in $page"
+        }
+
+        $html = $firebasePattern.Replace($html,
+            "const firebaseConfig = window.SIPAPUA_FIREBASE_CONFIG; if (!firebaseConfig || firebaseConfig.projectId !== 'sipapua-qr-stg-boby') { throw new Error('Staging Firebase configuration required'); }"
+        )
+
+        if ($page -ceq 'index.html') {
+            $html = $html.Replace(
+                '<script src="sipapua-app-check.js"></script>',
+                '<script src="sipapua-fcm-public-config.js"></script>' +
+                '<script src="sipapua-app-check.js"></script>'
+            )
+        }
+
+        if ($page -ceq 'portal-media.html') {
+            $html = [regex]::Replace($html,
+                'https://www\.gstatic\.com/firebasejs/8\.10\.1/firebase-(app|auth|firestore|app-check)\.js',
+                'https://www.gstatic.com/firebasejs/12.18.0/firebase-$1-compat.js'
+            )
+        }
+
+        if ($html -notmatch 'sipapua-fcm-public-config\.js' -or
+            $html -match 'boby-apps-project') {
+            throw "HOLD: Unsafe staging Firebase configuration in $page"
+        }
+
+        [IO.File]::WriteAllText(
+            $pagePath,$html,[Text.UTF8Encoding]::new($false)
+        )
+    }
+
+    Write-Host 'PASS: Member login and staging dependencies prepared'
     $firebaseConfigPath = Join-Path $TempRelease 'firebase.json'
     $hostingConfig = Get-Content -LiteralPath $firebaseConfigPath -Raw | ConvertFrom-Json
     if (($hostingConfig.PSObject.Properties.Name -join ',') -cne 'hosting' -or $hostingConfig.hosting.site -cne $FirebaseSite -or $hostingConfig.hosting.public -cne 'public') {
@@ -868,7 +943,49 @@ self.SIPAPUA_PUSH_VAPID_KEY = '$vapidKey';
     }
     $cspHeader = @($hostingConfig.hosting.headers | ForEach-Object { $_.headers } | Where-Object { $_.key -ceq 'Content-Security-Policy' }) | Select-Object -First 1
     if (-not $cspHeader) { throw 'Accepted staging CSP header was not found.' }
-    if ($cspHeader.value -notmatch [regex]::Escape($WorkerUrl)) { $cspHeader.value += " $WorkerUrl" }
+    $directives = @($cspHeader.value -split ';' |
+        ForEach-Object { $_.Trim() } |
+        Where-Object { $_ })
+
+    $connect = @(for ($i = 0; $i -lt $directives.Count; $i++) {
+        if ($directives[$i] -match '^connect-src(?:\s|$)') { $i }
+    })
+
+    if ($connect.Count -gt 1) {
+        throw 'HOLD: Duplicate connect-src'
+    }
+
+    if ($connect.Count -eq 1) {
+        $i = $connect[0]
+        $sources = @($directives[$i] -split '\s+' |
+            Select-Object -Skip 1 |
+            Where-Object { $_ -ne "'none'" })
+
+        if ($sources -cnotcontains $WorkerUrl) {
+            $sources += $WorkerUrl
+        }
+        $directives[$i] = (@('connect-src') + $sources) -join ' '
+    } else {
+        $defaults = @($directives |
+            Where-Object { $_ -match '^default-src(?:\s|$)' })
+
+        if ($defaults.Count -gt 1) {
+            throw 'HOLD: Duplicate default-src'
+        }
+
+        if ($defaults.Count -eq 1) {
+            $sources = @($defaults[0] -split '\s+' |
+                Select-Object -Skip 1 |
+                Where-Object { $_ -ne "'none'" })
+
+            if ($sources -cnotcontains $WorkerUrl) {
+                $sources += $WorkerUrl
+            }
+            $directives += ((@('connect-src') + $sources) -join ' ')
+        }
+    }
+
+    $cspHeader.value = $directives -join '; '
     $hostingConfig | ConvertTo-Json -Depth 40 | Set-Content -LiteralPath $firebaseConfigPath -Encoding utf8
 
     $manifestFiles = Get-ManifestFiles $publicRoot
